@@ -1,0 +1,1797 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>喵票 MeowTick · 方案三（晨雾鼠尾草 × 轻盈手账雷达）</title>
+<style>
+  :root {
+    --studio-bg: radial-gradient(circle at 50% 15%, #EDF3EF 0%, #D9E4DD 100%);
+    --canvas: #F3F7F5;
+    --surface: #FFFFFF;
+    --surface-soft: #E9F0EC;
+    --hero-bg: linear-gradient(148deg, #E2EFE8 0%, #F1F6F3 100%);
+    --hero-border: rgba(46, 139, 106, 0.16);
+    --ink-1: #1A2B24;
+    --ink-2: #5A6E65;
+    --ink-3: #869990;
+    --hairline: rgba(26, 43, 36, 0.08);
+    --coral: #DF4F52;
+    --coral-bg: #FDEFEF;
+    --coral-border: rgba(223, 79, 82, 0.24);
+    --pine: #229970;
+    --pine-bg: #EAF7F2;
+    --sage: #2E8B6A;
+    --sage-bg: #E5F3ED;
+    --malt: #C98E36;
+    --malt-bg: #FDF5E8;
+    --malt-border: rgba(201, 142, 54, 0.28);
+    --shadow-card: 0 8px 24px rgba(26, 43, 36, 0.055), 0 1px 3px rgba(26, 43, 36, 0.03);
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --font-rounded: "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: var(--font-sans);
+    background: var(--studio-bg);
+    color: var(--ink-1);
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 26px 20px;
+  }
+
+  .num {
+    font-family: var(--font-rounded);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+
+  .stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 48px;
+    width: 100%;
+  }
+
+  .scene {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 40px;
+    flex-wrap: wrap;
+  }
+
+  .scene-label {
+    text-align: center;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-2);
+    margin-bottom: 14px;
+    letter-spacing: 0.02em;
+  }
+
+  /* Natural Titanium iPhone Bezel (Light Mode) */
+  .iphone {
+    width: 393px;
+    height: 852px;
+    border-radius: 54px;
+    padding: 11px;
+    background: linear-gradient(145deg, #D9DDD9 0%, #B4BCB7 48%, #CED3CF 100%);
+    box-shadow:
+      0 28px 70px rgba(26, 43, 36, 0.18),
+      0 6px 18px rgba(26, 43, 36, 0.08),
+      0 0 0 1px rgba(255, 255, 255, 0.65),
+      inset 0 0 0 1.5px rgba(26, 43, 36, 0.14);
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  /* Dark Titanium Bezel for Dark Theme Comparison */
+  .iphone.bezel-dark {
+    background: linear-gradient(145deg, #2D3531 0%, #161C19 48%, #252C28 100%);
+    box-shadow:
+      0 28px 70px rgba(10, 18, 14, 0.32),
+      0 0 0 1px rgba(255, 255, 255, 0.14),
+      inset 0 0 0 1.5px rgba(255, 255, 255, 0.08);
+  }
+
+  .screen {
+    width: 100%;
+    height: 100%;
+    border-radius: 44px;
+    background: var(--canvas);
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Soft Forest Dark Mode Variables */
+  .screen.theme-dark {
+    --canvas: #0E1512;
+    --surface: #16211C;
+    --surface-soft: #1D2B24;
+    --hero-bg: linear-gradient(148deg, #1B2C24 0%, #141F1A 100%);
+    --hero-border: rgba(76, 195, 152, 0.22);
+    --ink-1: #ECF4F0;
+    --ink-2: #8FA69B;
+    --ink-3: #5C7268;
+    --hairline: rgba(236, 244, 240, 0.09);
+    --coral: #F26468;
+    --coral-bg: rgba(242, 100, 104, 0.14);
+    --coral-border: rgba(242, 100, 104, 0.30);
+    --pine: #35C996;
+    --pine-bg: rgba(53, 201, 150, 0.14);
+    --sage: #4CC398;
+    --sage-bg: rgba(76, 195, 152, 0.16);
+    --malt: #E0AD56;
+    --malt-bg: rgba(224, 173, 86, 0.15);
+    --malt-border: rgba(224, 173, 86, 0.32);
+    --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.28), inset 0 0.5px 0 rgba(236, 244, 240, 0.09);
+    background: var(--canvas);
+    color: var(--ink-1);
+  }
+
+  .screen.wallpaper-light {
+    background:
+      radial-gradient(ellipse at 22% 18%, rgba(255, 255, 255, 0.82) 0%, transparent 52%),
+      radial-gradient(ellipse at 85% 78%, rgba(46, 139, 106, 0.22) 0%, transparent 56%),
+      linear-gradient(170deg, #E8F2EC 0%, #D4E6DC 52%, #E1ECE5 100%);
+  }
+
+  /* Status bar & Dynamic Island */
+  .status-bar {
+    height: 54px;
+    padding: 15px 28px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+    z-index: 20;
+    flex-shrink: 0;
+  }
+
+  .status-time {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink-1);
+  }
+
+  .dynamic-island {
+    position: absolute;
+    left: 50%;
+    top: 11px;
+    transform: translateX(-50%);
+    width: 120px;
+    height: 35px;
+    border-radius: 20px;
+    background: #0F1311;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 11px;
+  }
+
+  .di-lens {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #243832 0%, #060908 72%);
+  }
+
+  .status-icons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink-1);
+  }
+
+  .home-indicator {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 134px;
+    height: 5px;
+    border-radius: 99px;
+    background: rgba(26, 43, 36, 0.78);
+    z-index: 30;
+  }
+  .theme-dark .home-indicator {
+    background: rgba(236, 244, 240, 0.82);
+  }
+
+  .content {
+    flex: 1;
+    padding: 4px 18px 100px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Emil Kowalski tactile press feedback */
+  .pressable {
+    transition: transform 145ms var(--ease-out), opacity 145ms var(--ease-out), background-color 145ms var(--ease-out);
+    cursor: pointer;
+    user-select: none;
+  }
+  .pressable:active {
+    transform: scale(0.972);
+  }
+
+  /* Top Bar */
+  .top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 2px 12px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .brand-name {
+    font-family: var(--font-rounded);
+    font-size: 23px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink-1);
+  }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: 0 2px 10px rgba(26, 43, 36, 0.05);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .theme-dark .live-pill {
+    border: 0.5px solid var(--hairline);
+  }
+
+  .dot-pine {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--pine);
+    flex-shrink: 0;
+  }
+  .dot-coral {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--coral);
+    flex-shrink: 0;
+  }
+
+  /* Morning Mist Hero Card */
+  .hero-mist {
+    background: var(--hero-bg);
+    border-radius: 24px;
+    padding: 16px 16px 14px;
+    border: 0.5px solid var(--hero-border);
+    box-shadow: 0 10px 28px rgba(46, 139, 106, 0.07);
+    position: relative;
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+
+  .hero-watermark {
+    position: absolute;
+    right: -10px;
+    top: -10px;
+    opacity: 0.09;
+    pointer-events: none;
+  }
+
+  .hero-top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+  }
+
+  .hero-label {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+
+  .hero-flow-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--coral-bg);
+    border: 0.5px solid var(--coral-border);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--coral);
+  }
+
+  .hero-mv {
+    font-size: 36px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.1;
+    color: var(--ink-1);
+    margin-bottom: 8px;
+    transition: opacity 150ms var(--ease-out);
+  }
+  .hero-mv span {
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--ink-2);
+    margin-left: 3px;
+  }
+
+  .hero-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+    margin-bottom: 13px;
+  }
+  .meta-sep {
+    width: 1px;
+    height: 10px;
+    background: var(--hairline);
+  }
+
+  /* Embedded Single-Row White Capsule Institution Switcher */
+  .inst-rail-wrap {
+    position: relative;
+    margin: 0 -16px;
+    padding: 0 16px;
+    overflow: hidden;
+  }
+  .inst-rail-wrap::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    top: 0;
+    width: 30px;
+    height: 100%;
+    background: linear-gradient(90deg, rgba(241, 246, 243, 0) 0%, #EEF5F1 92%);
+    pointer-events: none;
+  }
+  .theme-dark .inst-rail-wrap::after {
+    background: linear-gradient(90deg, rgba(20, 31, 26, 0) 0%, #15221C 92%);
+  }
+
+  .inst-rail {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+    flex-wrap: nowrap;
+  }
+
+  .inst-chip {
+    flex-shrink: 0;
+    height: 29px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    background: rgba(255, 255, 255, 0.78);
+    color: var(--ink-2);
+    box-shadow: 0 1px 4px rgba(26, 43, 36, 0.04);
+  }
+  .theme-dark .inst-chip {
+    background: rgba(236, 244, 240, 0.07);
+    box-shadow: none;
+  }
+
+  .inst-chip.active {
+    background: var(--sage);
+    color: #FFFFFF;
+    font-weight: 600;
+    box-shadow: 0 4px 10px rgba(46, 139, 106, 0.24);
+  }
+  .theme-dark .inst-chip.active {
+    color: #09130F;
+  }
+
+  /* Section Header */
+  .sec-hdr {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0 2px 9px;
+  }
+  .sec-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink-1);
+  }
+  .sec-sub {
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+
+  /* Horizontal Anomaly Story Peek */
+  .story-rail-wrap {
+    position: relative;
+    margin: 0 -18px 16px;
+    padding: 0 18px;
+    overflow: hidden;
+  }
+  .story-rail-wrap::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    top: 0;
+    width: 28px;
+    height: 100%;
+    background: linear-gradient(90deg, rgba(243, 247, 245, 0) 0%, var(--canvas) 95%);
+    pointer-events: none;
+  }
+
+  .story-rail {
+    display: flex;
+    gap: 11px;
+    flex-wrap: nowrap;
+  }
+
+  .story-card {
+    width: 214px;
+    flex-shrink: 0;
+    background: var(--surface);
+    border-radius: 20px;
+    padding: 13px 14px 11px;
+    box-shadow: var(--shadow-card);
+  }
+
+  .story-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+
+  .story-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink-1);
+  }
+
+  .tag-anomaly {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    color: var(--coral);
+    background: var(--coral-bg);
+  }
+
+  .tag-malt {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    color: var(--malt);
+    background: var(--malt-bg);
+  }
+
+  .story-delta {
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--coral);
+    letter-spacing: -0.02em;
+  }
+
+  .story-sub {
+    font-size: 11px;
+    color: var(--ink-2);
+    margin: 2px 0 6px;
+  }
+
+  /* Layout A Airy Floating Industry Cards */
+  .airy-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .airy-card {
+    background: var(--surface);
+    border-radius: 20px;
+    padding: 12px 14px;
+    box-shadow: var(--shadow-card);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .ind-icon-circle {
+    width: 38px;
+    height: 38px;
+    border-radius: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .airy-mid {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .airy-title-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .airy-name {
+    font-size: 15.5px;
+    font-weight: 600;
+    color: var(--ink-1);
+  }
+  .airy-count {
+    font-size: 11.5px;
+    color: var(--ink-3);
+  }
+
+  .soft-bar-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .soft-track {
+    width: 68px;
+    height: 4px;
+    border-radius: 99px;
+    background: var(--surface-soft);
+    overflow: hidden;
+  }
+  .soft-fill {
+    height: 100%;
+    border-radius: 99px;
+    background: var(--sage);
+  }
+  .soft-pct {
+    font-size: 11px;
+    color: var(--ink-2);
+  }
+
+  .airy-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+  .airy-mv {
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--ink-1);
+  }
+  .flow-coral { font-size: 12px; font-weight: 600; color: var(--coral); }
+  .flow-pine { font-size: 12px; font-weight: 600; color: var(--pine); }
+
+  /* Light Liquid Glass Floating 4-Tab Bar */
+  .tab-bar {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 24px;
+    height: 60px;
+    border-radius: 30px;
+    background: rgba(255, 255, 255, 0.84);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border: 0.5px solid rgba(255, 255, 255, 0.9);
+    box-shadow: 0 10px 28px rgba(26, 43, 36, 0.09);
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    padding: 5px;
+    z-index: 25;
+  }
+  .theme-dark .tab-bar {
+    background: rgba(22, 33, 28, 0.84);
+    border: 0.5px solid rgba(236, 244, 240, 0.14);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+
+  .tab-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border-radius: 25px;
+    color: var(--ink-2);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+  .tab-item.active {
+    background: var(--sage-bg);
+    color: var(--sage);
+    font-weight: 600;
+  }
+
+  /* Nav Bar for Detail Views */
+  .nav-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 0 14px;
+  }
+  .nav-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--sage);
+    min-width: 60px;
+  }
+  .nav-center { text-align: center; }
+  .nav-main { font-size: 16px; font-weight: 600; color: var(--ink-1); }
+  .nav-sub { font-size: 11px; color: var(--ink-2); margin-top: 1px; }
+  .nav-right {
+    min-width: 60px;
+    display: flex;
+    justify-content: flex-end;
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+
+  .white-card {
+    background: var(--surface);
+    border-radius: 22px;
+    box-shadow: var(--shadow-card);
+    padding: 15px 16px;
+    margin-bottom: 14px;
+  }
+
+  .seg-soft {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    background: var(--surface-soft);
+    border-radius: 12px;
+    padding: 3px;
+    margin-bottom: 10px;
+  }
+  .seg-soft-btn {
+    text-align: center;
+    padding: 5px 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-2);
+    border-radius: 9px;
+  }
+  .seg-soft-btn.active {
+    background: var(--surface);
+    color: var(--sage);
+    font-weight: 600;
+    box-shadow: 0 2px 6px rgba(26, 43, 36, 0.06);
+  }
+
+  /* 2x2 Matrix */
+  .matrix-light {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    background: var(--surface);
+    border-radius: 22px;
+    box-shadow: var(--shadow-card);
+    margin-bottom: 14px;
+    position: relative;
+  }
+  .matrix-light::before {
+    content: "";
+    position: absolute;
+    top: 50%; left: 16px; right: 16px;
+    height: 0.5px; background: var(--hairline);
+  }
+  .matrix-light::after {
+    content: "";
+    position: absolute;
+    left: 50%; top: 14px; bottom: 14px;
+    width: 0.5px; background: var(--hairline);
+  }
+  .m-cell { padding: 13px 16px; display: flex; flex-direction: column; gap: 3px; }
+  .m-key { font-size: 11.5px; color: var(--ink-2); }
+  .m-val { font-size: 19px; font-weight: 700; color: var(--ink-1); }
+
+  .holder-list {
+    background: var(--surface);
+    border-radius: 22px;
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+  .holder-row {
+    padding: 12px 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+  }
+  .holder-row.is-nt {
+    background: #F4FAF7;
+  }
+  .holder-row + .holder-row::before {
+    content: "";
+    position: absolute;
+    top: 0; left: 15px; right: 15px;
+    height: 0.5px; background: var(--hairline);
+  }
+
+  /* Settings 16-tick bar */
+  .tick-bar {
+    display: grid;
+    grid-template-columns: repeat(16, 1fr);
+    gap: 4px;
+    margin: 12px 0 4px;
+  }
+  .tick { height: 14px; border-radius: 4px; background: var(--pine); }
+  .tick.warn { background: var(--malt); }
+
+  .toggle-coral {
+    width: 46px; height: 27px; border-radius: 99px;
+    background: var(--coral); padding: 2px;
+    display: flex; justify-content: flex-end; align-items: center;
+  }
+  .toggle-knob {
+    width: 23px; height: 23px; border-radius: 50%;
+    background: #FFFFFF; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.18);
+  }
+
+  /* WidgetKit Light Styles */
+  .w-light {
+    background: rgba(255, 255, 255, 0.84);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 0.5px solid rgba(255, 255, 255, 0.92);
+    box-shadow: 0 12px 30px rgba(26, 43, 36, 0.08);
+  }
+  .w-small {
+    border-radius: 24px;
+    padding: 14px;
+    height: 164px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    background: linear-gradient(155deg, rgba(255,255,255,0.92) 0%, rgba(233,244,238,0.88) 100%);
+  }
+  .w-medium {
+    border-radius: 24px;
+    padding: 14px 16px;
+    margin-top: 16px;
+  }
+  .hs-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-top: 8px;
+  }
+  .app-icon-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px 16px;
+  }
+  .app-slot {
+    display: flex; flex-direction: column; align-items: center; gap: 5px;
+  }
+  .app-sq {
+    width: 60px; height: 60px; border-radius: 15px;
+    background: rgba(255, 255, 255, 0.88);
+    border: 0.5px solid rgba(255, 255, 255, 0.95);
+    box-shadow: 0 6px 14px rgba(26, 43, 36, 0.08);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .app-lbl { font-size: 11px; color: var(--ink-1); font-weight: 500; }
+
+  .ios-dock-light {
+    position: absolute;
+    left: 14px; right: 14px; bottom: 22px; height: 86px;
+    border-radius: 30px;
+    background: rgba(255, 255, 255, 0.56);
+    backdrop-filter: blur(24px);
+    border: 0.5px solid rgba(255, 255, 255, 0.72);
+    display: flex; align-items: center; justify-content: space-around; padding: 0 12px;
+  }
+
+  .lock-clock-wrap { text-align: center; margin-top: 22px; }
+  .lock-date { font-size: 17px; font-weight: 500; color: #2D453B; }
+  .lock-time { font-size: 84px; font-weight: 700; line-height: 1.02; letter-spacing: -0.03em; color: #1A2B24; margin-top: 2px; }
+  .lock-widget-light {
+    margin: 16px 26px 0;
+    border-radius: 18px;
+    padding: 12px 14px;
+    background: rgba(255, 255, 255, 0.68);
+    backdrop-filter: blur(18px);
+    border: 0.5px solid rgba(255, 255, 255, 0.85);
+    box-shadow: 0 8px 24px rgba(26, 43, 36, 0.07);
+  }
+  .lock-bottom-btns {
+    position: absolute; bottom: 34px; left: 34px; right: 34px;
+    display: flex; justify-content: space-between;
+  }
+  .lock-btn-light {
+    width: 46px; height: 46px; border-radius: 50%;
+    background: rgba(255, 255, 255, 0.65);
+    border: 0.5px solid rgba(255, 255, 255, 0.8);
+    display: flex; align-items: center; justify-content: center;
+    color: var(--ink-1);
+  }
+
+  /* View routing */
+  .view-block { display: block; }
+  body[data-view="radar"] .view-block:not(#view-radar) { display: none; }
+  body[data-view="detail"] .view-block:not(#view-detail) { display: none; }
+  body[data-view="widgets"] .view-block:not(#view-widgets) { display: none; }
+  body[data-view="watchlist"] .view-block:not(#view-watchlist) { display: none; }
+  body[data-view="themes"] .view-block:not(#view-themes) { display: none; }
+  body[data-view]:not([data-view="all"]) .scene-label { display: none; }
+  body[data-view]:not([data-view="all"]) { padding: 18px 16px; }
+</style>
+</head>
+<body data-view="all">
+<div class="stage">
+
+  <!-- ==================== VIEW 1: RADAR HOME (LIGHT) ==================== -->
+  <section class="view-block" id="view-radar">
+    <div class="scene-label">01 · 雷达首页（方案三：晨雾鼠尾草 × 异动滑卡 × 布局 A 棉纸浮卡）</div>
+    <div class="scene">
+      <div class="iphone">
+        <div class="screen" id="radar-light-clone">
+          <div class="status-bar">
+            <span class="status-time num">9:41</span>
+            <div class="dynamic-island"><div class="di-lens"></div></div>
+            <div class="status-icons">
+              <svg width="17" height="11" viewBox="0 0 17 11" fill="none"><rect x="0.5" y="7" width="2.6" height="3.5" rx="0.8" fill="currentColor"/><rect x="4.6" y="5" width="2.6" height="5.5" rx="0.8" fill="currentColor"/><rect x="8.7" y="2.8" width="2.6" height="7.7" rx="0.8" fill="currentColor"/><rect x="12.8" y="0.5" width="2.6" height="10" rx="0.8" fill="currentColor"/></svg>
+              <svg width="15" height="11" viewBox="0 0 15 11" fill="none"><path d="M7.5 8.8a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2ZM4.4 6.7a4.5 4.5 0 0 1 6.2 0M1.8 4a8.2 8.2 0 0 1 11.4 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <svg width="24" height="11" viewBox="0 0 24 11" fill="none"><rect x="0.6" y="0.6" width="20.8" height="9.8" rx="2.6" stroke="currentColor" stroke-opacity="0.4" stroke-width="1"/><rect x="2.2" y="2.2" width="17.6" height="6.6" rx="1.3" fill="currentColor"/><path d="M22.8 3.6v3.8a1.5 1.5 0 0 0 0-3.8Z" fill="currentColor" fill-opacity="0.45"/></svg>
+            </div>
+          </div>
+
+          <div class="content">
+            <div class="top-bar">
+              <div class="brand">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+                  <path d="M4.5 10.2L5.8 4.2L9.8 7.5C11.2 7.1 12.8 7.1 14.2 7.5L18.2 4.2L19.5 10.2C20.2 11.6 20.5 13 20.3 14.5C19.8 18.2 16.3 20.2 12 20.2C7.7 20.2 4.2 18.2 3.7 14.5C3.5 13 3.8 11.6 4.5 10.2Z" stroke="#2E8B6A" stroke-width="1.7" stroke-linejoin="round"/>
+                  <path d="M8.5 14.2A4.2 4.2 0 0 1 15.5 14.2" stroke="#2E8B6A" stroke-width="1.4" stroke-linecap="round"/>
+                  <circle cx="12" cy="14.4" r="1.4" fill="#2E8B6A"/>
+                </svg>
+                <span class="brand-name">喵票</span>
+              </div>
+              <div class="live-pill pressable">
+                <span class="dot-pine"></span>
+                <span class="num">11-26 盘后更新</span>
+              </div>
+            </div>
+
+            <!-- Morning Mist Hero Card -->
+            <div class="hero-mist">
+              <svg class="hero-watermark" width="108" height="108" viewBox="0 0 24 24" fill="none">
+                <path d="M4.5 10.2L5.8 4.2L9.8 7.5C11.2 7.1 12.8 7.1 14.2 7.5L18.2 4.2L19.5 10.2C20.2 11.6 20.5 13 20.3 14.5C19.8 18.2 16.3 20.2 12 20.2C7.7 20.2 4.2 18.2 3.7 14.5C3.5 13 3.8 11.6 4.5 10.2Z" stroke="#2E8B6A" stroke-width="0.9"/>
+                <circle cx="12" cy="14.4" r="3.6" stroke="#2E8B6A" stroke-width="0.7"/>
+              </svg>
+
+              <div class="hero-top-row">
+                <span class="hero-label">国家队 ETF 持仓总市值</span>
+                <span class="hero-flow-badge num"><span class="dot-coral"></span>日净流 +68.5亿</span>
+              </div>
+
+              <div class="hero-mv num" id="hero-mv">¥1.28<span>万亿</span></div>
+
+              <div class="hero-meta-row num">
+                <span id="hero-etfs">52 只标的</span>
+                <span class="meta-sep"></span>
+                <span id="hero-inds">19 个行业</span>
+                <span class="meta-sep"></span>
+                <span>2025-12-31 报</span>
+              </div>
+
+              <div class="inst-rail-wrap">
+                <div class="inst-rail" id="inst-rail">
+                  <div class="inst-chip pressable active" data-inst="all">全部</div>
+                  <div class="inst-chip pressable" data-inst="huijin">中央汇金</div>
+                  <div class="inst-chip pressable" data-inst="huijinam">汇金资管</div>
+                  <div class="inst-chip pressable" data-inst="ssf">社保基金</div>
+                  <div class="inst-chip pressable" data-inst="csf">证金公司</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Horizontal Anomaly Story Peek -->
+            <div class="sec-hdr">
+              <span class="sec-title">今日资金异动</span>
+              <span class="sec-sub num">3 个行业</span>
+            </div>
+
+            <div class="story-rail-wrap">
+              <div class="story-rail">
+                <div class="story-card pressable">
+                  <div class="story-top">
+                    <div class="story-name"><span class="dot-coral"></span><span>宽基 · 22只</span></div>
+                    <span class="tag-anomaly">异动</span>
+                  </div>
+                  <div class="story-delta num">+53.2亿份</div>
+                  <div class="story-sub num">占比 80.2% · ¥1.27万亿</div>
+                  <svg width="100%" height="36" viewBox="0 0 186 36" fill="none">
+                    <defs><linearGradient id="stRed1" x1="0" y1="0" x2="0" y2="36" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#DF4F52" stop-opacity="0.18"/><stop offset="100%" stop-color="#DF4F52" stop-opacity="0"/></linearGradient></defs>
+                    <path d="M2 29 C28 27, 45 25, 68 21 C92 17, 118 20, 142 12 C160 6, 174 5, 184 3 L184 36 L2 36 Z" fill="url(#stRed1)"/>
+                    <path d="M2 29 C28 27, 45 25, 68 21 C92 17, 118 20, 142 12 C160 6, 174 5, 184 3" stroke="#DF4F52" stroke-width="1.8" stroke-linecap="round"/>
+                  </svg>
+                </div>
+
+                <div class="story-card pressable">
+                  <div class="story-top">
+                    <div class="story-name"><span class="dot-coral"></span><span>医药生物 · 3只</span></div>
+                    <span class="tag-anomaly">异动</span>
+                  </div>
+                  <div class="story-delta num">+1.30亿份</div>
+                  <div class="story-sub num">占比 3.5% · ¥7.29亿</div>
+                  <svg width="100%" height="36" viewBox="0 0 186 36" fill="none">
+                    <defs><linearGradient id="stRed2" x1="0" y1="0" x2="0" y2="36" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#DF4F52" stop-opacity="0.18"/><stop offset="100%" stop-color="#DF4F52" stop-opacity="0"/></linearGradient></defs>
+                    <path d="M2 26 C32 24, 58 29, 86 20 C114 11, 144 13, 184 5 L184 36 L2 36 Z" fill="url(#stRed2)"/>
+                    <path d="M2 26 C32 24, 58 29, 86 20 C114 11, 144 13, 184 5" stroke="#DF4F52" stroke-width="1.8" stroke-linecap="round"/>
+                  </svg>
+                </div>
+              </div>
+            </div>
+
+            <!-- Layout A Airy Industry List -->
+            <div class="sec-hdr">
+              <span class="sec-title">全部行业</span>
+              <span class="sec-sub">按持仓市值排序</span>
+            </div>
+
+            <div class="airy-stack">
+              <div class="airy-card pressable">
+                <div class="ind-icon-circle" style="background:#EAF2FB; color:#3B76B8;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M3 10l9-6 9 6M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 19h18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </div>
+                <div class="airy-mid">
+                  <div class="airy-title-row">
+                    <span class="airy-name">大金融</span>
+                    <span class="airy-count num">3 只</span>
+                  </div>
+                  <div class="soft-bar-row">
+                    <div class="soft-track"><div class="soft-fill" style="width: 72.8%;"></div></div>
+                    <span class="soft-pct num">占比 72.8%</span>
+                  </div>
+                </div>
+                <div class="airy-right">
+                  <span class="airy-mv num">¥39.65亿</span>
+                  <span class="flow-pine num">-0.12亿份</span>
+                </div>
+              </div>
+
+              <div class="airy-card pressable">
+                <div class="ind-icon-circle" style="background:#E8F4EE; color:#2E8B6A;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+                </div>
+                <div class="airy-mid">
+                  <div class="airy-title-row">
+                    <span class="airy-name">债券货币</span>
+                    <span class="airy-count num">4 只</span>
+                  </div>
+                  <div class="soft-bar-row">
+                    <div class="soft-track"><div class="soft-fill" style="width: 12%;"></div></div>
+                    <span class="soft-pct num">占比 5.2%</span>
+                  </div>
+                </div>
+                <div class="airy-right">
+                  <span class="airy-mv num">¥32.54亿</span>
+                  <span class="flow-pine num">-1.15亿份</span>
+                </div>
+              </div>
+
+              <div class="airy-card pressable">
+                <div class="ind-icon-circle" style="background:#FDF4E7; color:#C98E36;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M6 4h12l3 6-9 10L3 10l3-6Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+                </div>
+                <div class="airy-mid">
+                  <div class="airy-title-row">
+                    <span class="airy-name">有色金属</span>
+                    <span class="airy-count num">2 只</span>
+                  </div>
+                  <div class="soft-bar-row">
+                    <div class="soft-track"><div class="soft-fill" style="width: 8%;"></div></div>
+                    <span class="soft-pct num">占比 3.5%</span>
+                  </div>
+                </div>
+                <div class="airy-right">
+                  <span class="airy-mv num">¥4.28亿</span>
+                  <div style="display:flex; align-items:center; gap:5px;">
+                    <span class="flow-coral num">+0.31亿份</span>
+                    <span class="tag-anomaly">异动</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tab-bar">
+            <div class="tab-item pressable active">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.8"/><path d="M12 12L17 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
+              <span>雷达</span>
+            </div>
+            <div class="tab-item pressable">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M4 17l5-5 4 3 7-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>走势</span>
+            </div>
+            <div class="tab-item pressable">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M12 3.8l2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8L12 3.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+              <span>自选</span>
+            </div>
+            <div class="tab-item pressable">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M18 6l-1.4 1.4M7.4 16.6L6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              <span>设置</span>
+            </div>
+          </div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 2: INDUSTRY & ETF DETAIL ==================== -->
+  <section class="view-block" id="view-detail">
+    <div class="scene-label">02 · 行业详情与 ETF 详情页（Apple Health 式清透圆弧图表 + 柔绿持有人高亮）</div>
+    <div class="scene">
+      <!-- Left: Industry Detail -->
+      <div class="iphone">
+        <div class="screen">
+          <div class="status-bar">
+            <span class="status-time num">9:41</span>
+            <div class="dynamic-island"><div class="di-lens"></div></div>
+            <div class="status-icons">
+              <svg width="17" height="11" viewBox="0 0 17 11" fill="none"><rect x="0.5" y="7" width="2.6" height="3.5" rx="0.8" fill="currentColor"/><rect x="4.6" y="5" width="2.6" height="5.5" rx="0.8" fill="currentColor"/><rect x="8.7" y="2.8" width="2.6" height="7.7" rx="0.8" fill="currentColor"/><rect x="12.8" y="0.5" width="2.6" height="10" rx="0.8" fill="currentColor"/></svg>
+              <svg width="15" height="11" viewBox="0 0 15 11" fill="none"><path d="M7.5 8.8a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2ZM4.4 6.7a4.5 4.5 0 0 1 6.2 0M1.8 4a8.2 8.2 0 0 1 11.4 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <svg width="24" height="11" viewBox="0 0 24 11" fill="none"><rect x="0.6" y="0.6" width="20.8" height="9.8" rx="2.6" stroke="currentColor" stroke-opacity="0.4" stroke-width="1"/><rect x="2.2" y="2.2" width="17.6" height="6.6" rx="1.3" fill="currentColor"/><path d="M22.8 3.6v3.8a1.5 1.5 0 0 0 0-3.8Z" fill="currentColor" fill-opacity="0.45"/></svg>
+            </div>
+          </div>
+
+          <div class="content" style="padding-bottom: 34px;">
+            <div class="nav-bar">
+              <div class="nav-back pressable">
+                <svg width="10" height="16" viewBox="0 0 10 16" fill="none"><path d="M8.5 1.5L2 8l6.5 6.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span>雷达</span>
+              </div>
+              <div class="nav-center"><div class="nav-main">医药生物</div></div>
+              <div class="nav-right num">3 只 ETF</div>
+            </div>
+
+            <div class="white-card">
+              <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:10px;">
+                <span style="font-size:13px; font-weight:600; color:var(--ink-2);">行业总份额走势</span>
+                <span style="font-size:11.5px; color:var(--ink-3);" class="num">近 3 月 · 1,057.0亿份</span>
+              </div>
+              <svg width="100%" height="156" viewBox="0 0 326 156" fill="none">
+                <defs>
+                  <linearGradient id="mistInd" x1="0" y1="0" x2="0" y2="140" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#DF4F52" stop-opacity="0.16"/>
+                    <stop offset="100%" stop-color="#DF4F52" stop-opacity="0"/>
+                  </linearGradient>
+                </defs>
+                <line x1="0" y1="26" x2="284" y2="26" stroke="rgba(26,43,36,0.08)" stroke-dasharray="3 3"/>
+                <line x1="0" y1="74" x2="284" y2="74" stroke="rgba(26,43,36,0.08)" stroke-dasharray="3 3"/>
+                <line x1="0" y1="122" x2="284" y2="122" stroke="rgba(26,43,36,0.08)" stroke-dasharray="3 3"/>
+                <text x="290" y="29" fill="#869990" font-size="10" class="num">1120亿</text>
+                <text x="290" y="77" fill="#869990" font-size="10" class="num">1080亿</text>
+                <text x="290" y="125" fill="#869990" font-size="10" class="num">1040亿</text>
+                <path d="M4 114 C36 108, 60 116, 94 94 C126 76, 154 96, 184 74 C216 58, 246 50, 280 34 L280 134 L4 134 Z" fill="url(#mistInd)"/>
+                <path d="M4 114 C36 108, 60 116, 94 94 C126 76, 154 96, 184 74 C216 58, 246 50, 280 34" stroke="#DF4F52" stroke-width="2.1" stroke-linecap="round"/>
+                <circle cx="280" cy="34" r="4" fill="#DF4F52" stroke="#FFFFFF" stroke-width="2"/>
+                <text x="4" y="150" fill="#869990" font-size="10" class="num">09-01</text>
+                <text x="130" y="150" fill="#869990" font-size="10" class="num">10-15</text>
+                <text x="254" y="150" fill="#869990" font-size="10" class="num">11-26</text>
+              </svg>
+            </div>
+
+            <div class="sec-hdr">
+              <span class="sec-title">成分标的与机构持仓</span>
+              <span class="sec-sub">按持仓市值排序</span>
+            </div>
+
+            <div class="airy-stack">
+              <div class="airy-card pressable" style="padding:13px 15px;">
+                <div class="airy-mid" style="gap:3px;">
+                  <div class="airy-title-row">
+                    <span class="airy-name">医药ETF</span>
+                    <span class="airy-count num">512010</span>
+                  </div>
+                  <span class="soft-pct num">收盘 0.375 · 国家队占比 3.88%</span>
+                </div>
+                <div class="airy-right">
+                  <span class="flow-coral num" style="font-size:14.5px;">+0.95亿份</span>
+                  <span class="tag-anomaly">异动</span>
+                </div>
+              </div>
+
+              <div class="airy-card pressable" style="padding:13px 15px;">
+                <div class="airy-mid" style="gap:3px;">
+                  <div class="airy-title-row">
+                    <span class="airy-name">医疗ETF</span>
+                    <span class="airy-count num">512170</span>
+                  </div>
+                  <span class="soft-pct num">收盘 0.318 · 国家队占比 0.31%</span>
+                </div>
+                <div class="airy-right">
+                  <span class="flow-coral num" style="font-size:14.5px;">+0.35亿份</span>
+                </div>
+              </div>
+
+              <div class="airy-card pressable" style="padding:13px 15px;">
+                <div class="airy-mid" style="gap:3px;">
+                  <div class="airy-title-row">
+                    <span class="airy-name">医疗器械</span>
+                    <span class="airy-count num">562600</span>
+                  </div>
+                  <span class="soft-pct num">收盘 0.716 · 国家队占比 1.43%</span>
+                </div>
+                <div class="airy-right">
+                  <span class="num" style="font-size:14px; color:var(--ink-2);">+0.00亿份</span>
+                  <span class="tag-malt">新进</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="white-card" style="margin-top: 14px; padding: 13px 15px;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-size:12.5px; color:var(--ink-2);">机构持仓分布（2025-12-31 报）</span>
+                <span style="font-size:12px; color:var(--sage); font-weight:600;" class="num">19.74 亿份</span>
+              </div>
+              <div style="height:6px; border-radius:99px; background:var(--surface-soft); margin:10px 0 8px; display:flex; overflow:hidden;">
+                <div style="width:99.7%; background:var(--sage); border-radius:99px;"></div>
+              </div>
+              <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--ink-2);" class="num">
+                <span>汇金资管 99.7%</span>
+                <span>中央汇金 0.3%</span>
+              </div>
+            </div>
+          </div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+
+      <!-- Right: ETF Detail -->
+      <div class="iphone">
+        <div class="screen">
+          <div class="status-bar">
+            <span class="status-time num">9:41</span>
+            <div class="dynamic-island"><div class="di-lens"></div></div>
+            <div class="status-icons">
+              <svg width="17" height="11" viewBox="0 0 17 11" fill="none"><rect x="0.5" y="7" width="2.6" height="3.5" rx="0.8" fill="currentColor"/><rect x="4.6" y="5" width="2.6" height="5.5" rx="0.8" fill="currentColor"/><rect x="8.7" y="2.8" width="2.6" height="7.7" rx="0.8" fill="currentColor"/><rect x="12.8" y="0.5" width="2.6" height="10" rx="0.8" fill="currentColor"/></svg>
+              <svg width="15" height="11" viewBox="0 0 15 11" fill="none"><path d="M7.5 8.8a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2ZM4.4 6.7a4.5 4.5 0 0 1 6.2 0M1.8 4a8.2 8.2 0 0 1 11.4 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <svg width="24" height="11" viewBox="0 0 24 11" fill="none"><rect x="0.6" y="0.6" width="20.8" height="9.8" rx="2.6" stroke="currentColor" stroke-opacity="0.4" stroke-width="1"/><rect x="2.2" y="2.2" width="17.6" height="6.6" rx="1.3" fill="currentColor"/><path d="M22.8 3.6v3.8a1.5 1.5 0 0 0 0-3.8Z" fill="currentColor" fill-opacity="0.45"/></svg>
+            </div>
+          </div>
+
+          <div class="content" style="padding-bottom: 34px;">
+            <div class="nav-bar">
+              <div class="nav-back pressable">
+                <svg width="10" height="16" viewBox="0 0 10 16" fill="none"><path d="M8.5 1.5L2 8l6.5 6.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span>返回</span>
+              </div>
+              <div class="nav-center">
+                <div class="nav-main">300ETF</div>
+                <div class="nav-sub num">510300 · 宽基</div>
+              </div>
+              <div class="nav-right pressable">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="#C98E36"><path d="M12 3.8l2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8L12 3.8Z"/></svg>
+              </div>
+            </div>
+
+            <div class="matrix-light">
+              <div class="m-cell">
+                <span class="m-key">最新收盘价</span>
+                <span class="m-val num">¥3.959</span>
+              </div>
+              <div class="m-cell">
+                <span class="m-key">最新总份额</span>
+                <span class="m-val num">561.0亿份</span>
+              </div>
+              <div class="m-cell">
+                <span class="m-key">今日份额变动</span>
+                <span class="m-val num" style="color: var(--coral);">+2.85亿份</span>
+              </div>
+              <div class="m-cell">
+                <span class="m-key">国家队占比</span>
+                <span class="m-val num" style="color: var(--sage);">82.76%</span>
+              </div>
+            </div>
+
+            <div class="white-card">
+              <div class="seg-soft" id="etf-range-bar">
+                <div class="seg-soft-btn pressable" data-r="1M">1M</div>
+                <div class="seg-soft-btn pressable active" data-r="3M">3M</div>
+                <div class="seg-soft-btn pressable" data-r="6M">6M</div>
+                <div class="seg-soft-btn pressable" data-r="1Y">1Y</div>
+                <div class="seg-soft-btn pressable" data-r="ALL">全部</div>
+              </div>
+
+              <svg id="etf-chart-svg" width="100%" height="154" viewBox="0 0 326 154" fill="none">
+                <defs>
+                  <linearGradient id="mistEtf" x1="0" y1="0" x2="0" y2="136" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#2E8B6A" stop-opacity="0.16"/>
+                    <stop offset="100%" stop-color="#2E8B6A" stop-opacity="0"/>
+                  </linearGradient>
+                </defs>
+                <line x1="0" y1="28" x2="326" y2="28" stroke="rgba(26,43,36,0.08)" stroke-dasharray="3 3"/>
+                <line x1="0" y1="78" x2="326" y2="78" stroke="rgba(26,43,36,0.08)" stroke-dasharray="3 3"/>
+                <line x1="0" y1="128" x2="326" y2="128" stroke="rgba(26,43,36,0.08)" stroke-dasharray="3 3"/>
+                <path id="etf-area" d="M6 112 C40 105, 70 110, 114 90 C150 76, 186 78, 222 68 C250 58, 276 44, 292 38 L292 136 L6 136 Z" fill="url(#mistEtf)"/>
+                <path id="etf-line" d="M6 112 C40 105, 70 110, 114 90 C150 76, 186 78, 222 68 C250 58, 276 44, 292 38" stroke="#2E8B6A" stroke-width="2.1" stroke-linecap="round"/>
+                <line x1="258" y1="14" x2="258" y2="136" stroke="rgba(26,43,36,0.28)" stroke-width="0.9"/>
+                <circle cx="258" cy="52" r="4.5" fill="#2E8B6A" stroke="#FFFFFF" stroke-width="2"/>
+                <rect x="164" y="6" width="126" height="24" rx="9" fill="#1A2B24"/>
+                <text x="227" y="21.5" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="600" class="num">11-26 · 561.0亿份</text>
+                <text x="6" y="150" fill="#869990" font-size="10" class="num">09-01</text>
+                <text x="150" y="150" fill="#869990" font-size="10" class="num">10-15</text>
+                <text x="292" y="150" fill="#869990" font-size="10" class="num">11-26</text>
+              </svg>
+            </div>
+
+            <div class="sec-hdr">
+              <span class="sec-title">十大持有人</span>
+              <span class="sec-sub num">报告期 2025-12-31</span>
+            </div>
+
+            <div class="holder-list">
+              <div class="holder-row is-nt">
+                <div>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span class="num" style="font-size:12px; color:var(--sage); font-weight:700;">1</span>
+                    <span style="font-size:13.5px; font-weight:600;">中央汇金资产管理</span>
+                    <span class="tag-malt">国家队</span>
+                  </div>
+                  <div class="num" style="font-size:11px; color:var(--ink-2); padding-left:14px; margin-top:2px;">378.59 亿份 · 较上期 +2.36%</div>
+                </div>
+                <span class="num" style="font-size:14.5px; font-weight:700;">42.62%</span>
+              </div>
+
+              <div class="holder-row is-nt">
+                <div>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span class="num" style="font-size:12px; color:var(--sage); font-weight:700;">2</span>
+                    <span style="font-size:13.5px; font-weight:600;">中央汇金投资</span>
+                    <span class="tag-malt">国家队</span>
+                  </div>
+                  <div class="num" style="font-size:11px; color:var(--ink-2); padding-left:14px; margin-top:2px;">356.55 亿份 · 较上期 +2.23%</div>
+                </div>
+                <span class="num" style="font-size:14.5px; font-weight:700;">40.14%</span>
+              </div>
+
+              <div class="holder-row">
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="num" style="font-size:12px; color:var(--ink-3);">3</span>
+                  <span style="font-size:13.5px; color:var(--ink-2);">华泰柏瑞沪深300联接</span>
+                </div>
+                <span class="num" style="font-size:13.5px; color:var(--ink-2);">0.75%</span>
+              </div>
+            </div>
+          </div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 3: WIDGETKIT SHOWCASE ==================== -->
+  <section class="view-block" id="view-widgets">
+    <div class="scene-label">03 · 小清新桌面与锁屏小组件全家福（配晨雾植物系壁纸）</div>
+    <div class="scene">
+      <!-- Left: Home Screen -->
+      <div class="iphone">
+        <div class="screen wallpaper-light">
+          <div class="status-bar">
+            <span class="status-time num">9:41</span>
+            <div class="dynamic-island"><div class="di-lens"></div></div>
+            <div class="status-icons">
+              <svg width="17" height="11" viewBox="0 0 17 11" fill="none"><rect x="0.5" y="7" width="2.6" height="3.5" rx="0.8" fill="currentColor"/><rect x="4.6" y="5" width="2.6" height="5.5" rx="0.8" fill="currentColor"/><rect x="8.7" y="2.8" width="2.6" height="7.7" rx="0.8" fill="currentColor"/><rect x="12.8" y="0.5" width="2.6" height="10" rx="0.8" fill="currentColor"/></svg>
+              <svg width="15" height="11" viewBox="0 0 15 11" fill="none"><path d="M7.5 8.8a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2ZM4.4 6.7a4.5 4.5 0 0 1 6.2 0M1.8 4a8.2 8.2 0 0 1 11.4 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <svg width="24" height="11" viewBox="0 0 24 11" fill="none"><rect x="0.6" y="0.6" width="20.8" height="9.8" rx="2.6" stroke="currentColor" stroke-opacity="0.4" stroke-width="1"/><rect x="2.2" y="2.2" width="17.6" height="6.6" rx="1.3" fill="currentColor"/><path d="M22.8 3.6v3.8a1.5 1.5 0 0 0 0-3.8Z" fill="currentColor" fill-opacity="0.45"/></svg>
+            </div>
+          </div>
+
+          <div class="content" style="padding: 16px 20px 110px;">
+            <div class="hs-grid">
+              <!-- Small 2x2 Widget -->
+              <div class="w-light w-small pressable">
+                <div style="display:flex; align-items:center; justify-content:space-between;">
+                  <div style="display:flex; align-items:center; gap:5px;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4.5 10.2L5.8 4.2L9.8 7.5C11.2 7.1 12.8 7.1 14.2 7.5L18.2 4.2L19.5 10.2C20.2 11.6 20.5 13 20.3 14.5C19.8 18.2 16.3 20.2 12 20.2C7.7 20.2 4.2 18.2 3.7 14.5C3.5 13 3.8 11.6 4.5 10.2Z" stroke="#2E8B6A" stroke-width="1.9" stroke-linejoin="round"/><circle cx="12" cy="14.4" r="1.5" fill="#2E8B6A"/></svg>
+                    <span style="font-size:11px; font-weight:600; color:var(--sage);">喵票异动</span>
+                  </div>
+                  <span style="font-size:10px; color:var(--ink-3);" class="num">11-26</span>
+                </div>
+                <div>
+                  <div style="font-size:17px; font-weight:700; color:var(--ink-1);">300ETF</div>
+                  <div style="font-size:11.5px; color:var(--ink-2);" class="num">510300 · 宽基</div>
+                </div>
+                <div>
+                  <div style="font-size:21px; font-weight:700; color:var(--coral); letter-spacing:-0.02em;" class="num">+2.85亿份</div>
+                  <div style="font-size:11px; color:var(--ink-2); margin-top:4px; padding-top:5px; border-top:0.5px solid var(--hairline);" class="num">估算净流入 +11.3亿</div>
+                </div>
+              </div>
+
+              <!-- 4 Light iOS App Icons -->
+              <div class="app-icon-grid">
+                <div class="app-slot">
+                  <div class="app-sq">
+                    <div style="text-align:center;">
+                      <div style="font-size:9px; color:#DF4F52; font-weight:700;">周四</div>
+                      <div style="font-size:22px; font-weight:600; line-height:1.05; color:#1A2B24;" class="num">26</div>
+                    </div>
+                  </div>
+                  <span class="app-lbl">日历</span>
+                </div>
+                <div class="app-slot">
+                  <div class="app-sq">
+                    <svg width="28" height="20" viewBox="0 0 28 20" fill="none"><path d="M2 15L8 10L13 13L20 5L26 8" stroke="#2E8B6A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </div>
+                  <span class="app-lbl">股市</span>
+                </div>
+                <div class="app-slot">
+                  <div class="app-sq">
+                    <svg width="30" height="30" viewBox="0 0 30 30" fill="none"><circle cx="15" cy="15" r="11" stroke="#5A6E65" stroke-width="1.6"/><path d="M15 9v6l4 2.5" stroke="#1A2B24" stroke-width="1.8" stroke-linecap="round"/></svg>
+                  </div>
+                  <span class="app-lbl">时钟</span>
+                </div>
+                <div class="app-slot">
+                  <div class="app-sq">
+                    <svg width="28" height="22" viewBox="0 0 28 22" fill="none"><rect x="2" y="5" width="24" height="15" rx="3.5" stroke="#5A6E65" stroke-width="1.6"/><circle cx="14" cy="12.5" r="4" stroke="#5A6E65" stroke-width="1.6"/><path d="M9.5 5l1.5-2.5h6L18.5 5" stroke="#5A6E65" stroke-width="1.5"/></svg>
+                  </div>
+                  <span class="app-lbl">相机</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Medium 4x2 Widget -->
+            <div class="w-light w-medium pressable">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4.5 10.2L5.8 4.2L9.8 7.5C11.2 7.1 12.8 7.1 14.2 7.5L18.2 4.2L19.5 10.2C20.2 11.6 20.5 13 20.3 14.5C19.8 18.2 16.3 20.2 12 20.2C7.7 20.2 4.2 18.2 3.7 14.5C3.5 13 3.8 11.6 4.5 10.2Z" stroke="#2E8B6A" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="14.4" r="1.5" fill="#2E8B6A"/></svg>
+                  <span style="font-size:12.5px; font-weight:600; color:var(--ink-1);">今日国家队异动 Top 3</span>
+                </div>
+                <span style="font-size:11px; color:var(--ink-3);" class="num">11-26</span>
+              </div>
+
+              <div style="display:flex; flex-direction:column;">
+                <div style="display:flex; align-items:center; justify-content:space-between; padding:8px 0;">
+                  <div style="display:flex; align-items:center; gap:9px;">
+                    <span style="width:3.5px; height:18px; border-radius:99px; background:var(--coral);"></span>
+                    <span style="font-size:14px; font-weight:600;">300ETF</span>
+                    <span style="font-size:12px; color:var(--ink-2);" class="num">510300 · 宽基</span>
+                  </div>
+                  <span class="flow-coral num" style="font-size:14px;">+2.85亿份</span>
+                </div>
+
+                <div style="display:flex; align-items:center; justify-content:space-between; padding:8px 0; border-top:0.5px solid var(--hairline);">
+                  <div style="display:flex; align-items:center; gap:9px;">
+                    <span style="width:3.5px; height:18px; border-radius:99px; background:var(--coral);"></span>
+                    <span style="font-size:14px; font-weight:600;">医药ETF</span>
+                    <span style="font-size:12px; color:var(--ink-2);" class="num">512010 · 医药</span>
+                  </div>
+                  <span class="flow-coral num" style="font-size:14px;">+0.95亿份</span>
+                </div>
+
+                <div style="display:flex; align-items:center; justify-content:space-between; padding:8px 0 2px; border-top:0.5px solid var(--hairline);">
+                  <div style="display:flex; align-items:center; gap:9px;">
+                    <span style="width:3.5px; height:18px; border-radius:99px; background:var(--pine);"></span>
+                    <span style="font-size:14px; font-weight:600;">金融ETF</span>
+                    <span style="font-size:12px; color:var(--ink-2);" class="num">510230 · 大金融</span>
+                  </div>
+                  <span class="flow-pine num" style="font-size:14px;">-0.18亿份</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- MeowTick Morning Sage App Icon -->
+            <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin-top:26px;">
+              <div class="app-slot">
+                <div class="app-sq" style="background:linear-gradient(145deg,#359D78 0%,#247458 100%); border-color:rgba(255,255,255,0.4);">
+                  <svg width="34" height="34" viewBox="0 0 24 24" fill="none">
+                    <path d="M4.5 10.2L5.8 4.2L9.8 7.5C11.2 7.1 12.8 7.1 14.2 7.5L18.2 4.2L19.5 10.2C20.2 11.6 20.5 13 20.3 14.5C19.8 18.2 16.3 20.2 12 20.2C7.7 20.2 4.2 18.2 3.7 14.5C3.5 13 3.8 11.6 4.5 10.2Z" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+                    <path d="M8.4 14.3A4.2 4.2 0 0 1 15.6 14.3" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round"/>
+                    <circle cx="12" cy="14.5" r="1.5" fill="#FFFFFF"/>
+                  </svg>
+                </div>
+                <span class="app-lbl" style="font-weight:600;">喵票</span>
+              </div>
+              <div class="app-slot">
+                <div class="app-sq"><svg width="26" height="26" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8" stroke="#5A6E65" stroke-width="1.6"/><circle cx="12" cy="12" r="3" stroke="#5A6E65" stroke-width="1.6"/></svg></div>
+                <span class="app-lbl">设置</span>
+              </div>
+              <div class="app-slot">
+                <div class="app-sq"><svg width="26" height="26" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8" stroke="#3B82F6" stroke-width="1.6"/><path d="M15 9l-2 5-4 1 2-5 4-1Z" stroke="#3B82F6" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+                <span class="app-lbl">Safari</span>
+              </div>
+              <div class="app-slot">
+                <div class="app-sq"><svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="4" y="5" width="16" height="14" rx="3" stroke="#C98E36" stroke-width="1.6"/><path d="M8 10h8M8 14h5" stroke="#C98E36" stroke-width="1.6" stroke-linecap="round"/></svg></div>
+                <span class="app-lbl">备忘录</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="ios-dock-light">
+            <div class="app-sq" style="width:56px;height:56px;"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.24c1.1.36 2.3.56 3.5.56a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.2.2 2.4.56 3.5a1 1 0 0 1-.25 1l-2.2 2.3Z" stroke="#229970" stroke-width="1.7"/></svg></div>
+            <div class="app-sq" style="width:56px;height:56px;"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="#3B82F6" stroke-width="1.7"/><path d="M14.8 9.2l-1.9 4.7-4.7 1.9 1.9-4.7 4.7-1.9Z" fill="#3B82F6"/></svg></div>
+            <div class="app-sq" style="width:56px;height:56px;"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z" stroke="#229970" stroke-width="1.7"/></svg></div>
+            <div class="app-sq" style="width:56px;height:56px;"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M9 18V6l10-2v12" stroke="#DF4F52" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="18" r="2.2" stroke="#DF4F52" stroke-width="1.7"/><circle cx="17" cy="16" r="2.2" stroke="#DF4F52" stroke-width="1.7"/></svg></div>
+          </div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+
+      <!-- Right: Lock Screen -->
+      <div class="iphone">
+        <div class="screen wallpaper-light">
+          <div class="status-bar">
+            <span class="status-time num"></span>
+            <div class="dynamic-island"><div class="di-lens"></div></div>
+            <div class="status-icons">
+              <svg width="17" height="11" viewBox="0 0 17 11" fill="none"><rect x="0.5" y="7" width="2.6" height="3.5" rx="0.8" fill="currentColor"/><rect x="4.6" y="5" width="2.6" height="5.5" rx="0.8" fill="currentColor"/><rect x="8.7" y="2.8" width="2.6" height="7.7" rx="0.8" fill="currentColor"/><rect x="12.8" y="0.5" width="2.6" height="10" rx="0.8" fill="currentColor"/></svg>
+              <svg width="15" height="11" viewBox="0 0 15 11" fill="none"><path d="M7.5 8.8a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2ZM4.4 6.7a4.5 4.5 0 0 1 6.2 0M1.8 4a8.2 8.2 0 0 1 11.4 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <svg width="24" height="11" viewBox="0 0 24 11" fill="none"><rect x="0.6" y="0.6" width="20.8" height="9.8" rx="2.6" stroke="currentColor" stroke-opacity="0.4" stroke-width="1"/><rect x="2.2" y="2.2" width="17.6" height="6.6" rx="1.3" fill="currentColor"/><path d="M22.8 3.6v3.8a1.5 1.5 0 0 0 0-3.8Z" fill="currentColor" fill-opacity="0.45"/></svg>
+            </div>
+          </div>
+
+          <div class="lock-clock-wrap">
+            <div class="lock-date num">11月26日 星期四</div>
+            <div class="lock-time num">21:30</div>
+          </div>
+
+          <div class="lock-widget-light pressable">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4.5 10.2L5.8 4.2L9.8 7.5C11.2 7.1 12.8 7.1 14.2 7.5L18.2 4.2L19.5 10.2C20.2 11.6 20.5 13 20.3 14.5C19.8 18.2 16.3 20.2 12 20.2C7.7 20.2 4.2 18.2 3.7 14.5C3.5 13 3.8 11.6 4.5 10.2Z" stroke="#2E8B6A" stroke-width="1.9" stroke-linejoin="round"/><circle cx="12" cy="14.4" r="1.4" fill="#2E8B6A"/></svg>
+                <span style="font-size:12px; font-weight:600; color:var(--sage);">喵票雷达</span>
+              </div>
+              <span style="font-size:11px; color:var(--ink-2);" class="num">11/26 T+1</span>
+            </div>
+            <div style="font-size:14.5px; font-weight:700; color:var(--ink-1);" class="num">
+              异动 · 300ETF <span style="color:var(--coral);">+2.85亿份</span>
+            </div>
+            <div style="font-size:12px; color:var(--ink-2); margin-top:3px;" class="num">
+              医药生物 +1.30亿 · 有色金属 +0.31亿
+            </div>
+          </div>
+
+          <div class="lock-bottom-btns">
+            <div class="lock-btn-light"><svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M9 3h6l1 4-2 2v12h-4V9L8 7l1-4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></div>
+            <div class="lock-btn-light"><svg width="19" height="19" viewBox="0 0 24 24" fill="none"><rect x="3" y="6" width="18" height="13" rx="3" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12.5" r="3.2" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 6l1.2-2h4.6l1.2 2" stroke="currentColor" stroke-width="1.7"/></svg></div>
+          </div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 4: WATCHLIST & SETTINGS ==================== -->
+  <section class="view-block" id="view-watchlist">
+    <div class="scene-label">04 · 本地自选与设置页（GitHub Actions → Supabase 同步健康状态）</div>
+    <div class="scene">
+      <!-- Left: Watchlist -->
+      <div class="iphone">
+        <div class="screen">
+          <div class="status-bar">
+            <span class="status-time num">9:41</span>
+            <div class="dynamic-island"><div class="di-lens"></div></div>
+            <div class="status-icons">
+              <svg width="17" height="11" viewBox="0 0 17 11" fill="none"><rect x="0.5" y="7" width="2.6" height="3.5" rx="0.8" fill="currentColor"/><rect x="4.6" y="5" width="2.6" height="5.5" rx="0.8" fill="currentColor"/><rect x="8.7" y="2.8" width="2.6" height="7.7" rx="0.8" fill="currentColor"/><rect x="12.8" y="0.5" width="2.6" height="10" rx="0.8" fill="currentColor"/></svg>
+              <svg width="15" height="11" viewBox="0 0 15 11" fill="none"><path d="M7.5 8.8a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2ZM4.4 6.7a4.5 4.5 0 0 1 6.2 0M1.8 4a8.2 8.2 0 0 1 11.4 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <svg width="24" height="11" viewBox="0 0 24 11" fill="none"><rect x="0.6" y="0.6" width="20.8" height="9.8" rx="2.6" stroke="currentColor" stroke-opacity="0.4" stroke-width="1"/><rect x="2.2" y="2.2" width="17.6" height="6.6" rx="1.3" fill="currentColor"/><path d="M22.8 3.6v3.8a1.5 1.5 0 0 0 0-3.8Z" fill="currentColor" fill-opacity="0.45"/></svg>
+            </div>
+          </div>
+
+          <div class="content">
+            <div class="top-bar">
+              <span class="brand-name" style="font-size:26px;">自选</span>
+              <div class="live-pill pressable" style="background:var(--sage-bg); color:var(--sage); font-weight:600; box-shadow:none; padding:6px 13px;">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <span>添加</span>
+              </div>
+            </div>
+
+            <div class="airy-stack" style="margin-top:4px; gap:11px;">
+              <div class="airy-card pressable" style="padding:14px 15px;">
+                <div style="width:110px;">
+                  <div class="num" style="font-size:15px; font-weight:700;">510300</div>
+                  <div style="font-size:12.5px; color:var(--ink-2); margin-top:2px;">300ETF</div>
+                </div>
+                <svg width="78" height="28" viewBox="0 0 78 28" fill="none"><path d="M2 22 C16 19, 26 21, 38 16 C50 13, 62 9, 76 4" stroke="#DF4F52" stroke-width="1.8" stroke-linecap="round"/></svg>
+                <div class="airy-right">
+                  <span class="airy-mv num" style="font-size:15px;">561.0亿份</span>
+                  <span class="flow-coral num">+2.85亿</span>
+                </div>
+              </div>
+
+              <div class="airy-card pressable" style="padding:14px 15px;">
+                <div style="width:110px;">
+                  <div class="num" style="font-size:15px; font-weight:700;">512010</div>
+                  <div style="font-size:12.5px; color:var(--ink-2); margin-top:2px;">医药ETF</div>
+                </div>
+                <svg width="78" height="28" viewBox="0 0 78 28" fill="none"><path d="M2 20 C16 18, 28 15, 42 14 C54 11, 64 10, 76 5" stroke="#DF4F52" stroke-width="1.8" stroke-linecap="round"/></svg>
+                <div class="airy-right">
+                  <span class="airy-mv num" style="font-size:15px;">367.3亿份</span>
+                  <div style="display:flex; align-items:center; gap:5px;">
+                    <span class="flow-coral num">+0.95亿</span>
+                    <span class="tag-anomaly">异动</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="airy-card pressable" style="padding:14px 15px;">
+                <div style="width:110px;">
+                  <div class="num" style="font-size:15px; font-weight:700;">512660</div>
+                  <div style="font-size:12.5px; color:var(--ink-2); margin-top:2px;">军工ETF</div>
+                </div>
+                <svg width="78" height="28" viewBox="0 0 78 28" fill="none"><path d="M2 6 C16 9, 28 10, 40 13 C52 17, 64 20, 76 23" stroke="#229970" stroke-width="1.8" stroke-linecap="round"/></svg>
+                <div class="airy-right">
+                  <span class="airy-mv num" style="font-size:15px;">77.3亿份</span>
+                  <span class="flow-pine num">-0.20亿</span>
+                </div>
+              </div>
+
+              <div class="airy-card pressable" style="padding:14px 15px;">
+                <div style="width:110px;">
+                  <div class="num" style="font-size:15px; font-weight:700;">159995</div>
+                  <div style="font-size:12.5px; color:var(--ink-2); margin-top:2px;">芯片ETF华夏</div>
+                </div>
+                <svg width="78" height="28" viewBox="0 0 78 28" fill="none"><path d="M2 23 C16 19, 28 18, 42 13 C56 12, 66 8, 76 5" stroke="#DF4F52" stroke-width="1.8" stroke-linecap="round"/></svg>
+                <div class="airy-right">
+                  <span class="airy-mv num" style="font-size:15px;">254.2亿份</span>
+                  <span class="flow-coral num">+1.05亿</span>
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:auto; padding-bottom:18px; display:flex; flex-direction:column; align-items:center; gap:9px;">
+              <div style="display:flex; align-items:center; width:100%; gap:12px;">
+                <div style="flex:1; height:0.5px; background:var(--hairline);"></div>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M4.5 10.2L5.8 4.2L9.8 7.5C11.2 7.1 12.8 7.1 14.2 7.5L18.2 4.2L19.5 10.2C20.2 11.6 20.5 13 20.3 14.5C19.8 18.2 16.3 20.2 12 20.2C7.7 20.2 4.2 18.2 3.7 14.5C3.5 13 3.8 11.6 4.5 10.2Z" stroke="#869990" stroke-width="1.5" stroke-linejoin="round"/></svg>
+                <div style="flex:1; height:0.5px; background:var(--hairline);"></div>
+              </div>
+              <div style="font-size:11.5px; color:var(--ink-3); text-align:center;">免登录本地自选 · 桌面小组件可长按独立配置</div>
+            </div>
+          </div>
+
+          <div class="tab-bar">
+            <div class="tab-item pressable">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.8"/><path d="M12 12L17 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
+              <span>雷达</span>
+            </div>
+            <div class="tab-item pressable">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M4 17l5-5 4 3 7-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>走势</span>
+            </div>
+            <div class="tab-item pressable active">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M12 3.8l2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8L12 3.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+              <span>自选</span>
+            </div>
+            <div class="tab-item pressable">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M18 6l-1.4 1.4M7.4 16.6L6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              <span>设置</span>
+            </div>
+          </div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+
+      <!-- Right: Settings (Supabase + Themes) -->
+      <div class="iphone">
+        <div class="screen">
+          <div class="status-bar">
+            <span class="status-time num">9:41</span>
+            <div class="dynamic-island"><div class="di-lens"></div></div>
+            <div class="status-icons">
+              <svg width="17" height="11" viewBox="0 0 17 11" fill="none"><rect x="0.5" y="7" width="2.6" height="3.5" rx="0.8" fill="currentColor"/><rect x="4.6" y="5" width="2.6" height="5.5" rx="0.8" fill="currentColor"/><rect x="8.7" y="2.8" width="2.6" height="7.7" rx="0.8" fill="currentColor"/><rect x="12.8" y="0.5" width="2.6" height="10" rx="0.8" fill="currentColor"/></svg>
+              <svg width="15" height="11" viewBox="0 0 15 11" fill="none"><path d="M7.5 8.8a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2ZM4.4 6.7a4.5 4.5 0 0 1 6.2 0M1.8 4a8.2 8.2 0 0 1 11.4 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <svg width="24" height="11" viewBox="0 0 24 11" fill="none"><rect x="0.6" y="0.6" width="20.8" height="9.8" rx="2.6" stroke="currentColor" stroke-opacity="0.4" stroke-width="1"/><rect x="2.2" y="2.2" width="17.6" height="6.6" rx="1.3" fill="currentColor"/><path d="M22.8 3.6v3.8a1.5 1.5 0 0 0 0-3.8Z" fill="currentColor" fill-opacity="0.45"/></svg>
+            </div>
+          </div>
+
+          <div class="content">
+            <div class="top-bar"><span class="brand-name" style="font-size:26px;">设置</span></div>
+
+            <div class="sec-hdr">
+              <span class="sec-title">采集与同步</span>
+              <span class="sec-sub">Actions → Supabase</span>
+            </div>
+
+            <div class="holder-list" style="margin-bottom:15px;">
+              <div style="padding:14px 15px;">
+                <div style="display:flex; align-items:center; justify-content:space-between;">
+                  <div style="display:flex; align-items:center; gap:7px;">
+                    <span class="dot-pine" style="width:7px;height:7px;"></span>
+                    <span style="font-size:14.5px; font-weight:600;">数据已是最新</span>
+                  </div>
+                  <span style="font-size:12px; color:var(--ink-2);" class="num">2026-11-26 T+1</span>
+                </div>
+                <div class="tick-bar">
+                  <div class="tick"></div><div class="tick"></div><div class="tick"></div><div class="tick"></div>
+                  <div class="tick"></div><div class="tick"></div><div class="tick"></div><div class="tick"></div>
+                  <div class="tick"></div><div class="tick"></div><div class="tick"></div><div class="tick"></div>
+                  <div class="tick"></div><div class="tick"></div><div class="tick"></div><div class="tick warn"></div>
+                </div>
+              </div>
+              <div class="holder-row pressable" style="padding:12px 15px;">
+                <span style="font-size:14px; color:var(--ink-2);">查看采集日志</span>
+                <svg width="8" height="13" viewBox="0 0 8 13" fill="none"><path d="M1.5 1.5L6.5 6.5l-5 5" stroke="#869990" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </div>
+            </div>
+
+            <div class="sec-hdr"><span class="sec-title">数据服务</span></div>
+
+            <div class="holder-list" style="margin-bottom:15px;">
+              <div class="holder-row pressable">
+                <span style="font-size:14.5px;">Supabase Postgres</span>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="dot-pine"></span>
+                  <span style="font-size:12.5px; color:var(--pine); font-weight:600;" class="num">34ms · 代理直连</span>
+                </div>
+              </div>
+              <div class="holder-row pressable">
+                <span style="font-size:14.5px;">离线磁盘缓存</span>
+                <span style="font-size:13px; color:var(--ink-2);" class="num">3.8 MB</span>
+              </div>
+            </div>
+
+            <div class="sec-hdr"><span class="sec-title">外观与偏好</span></div>
+
+            <div class="holder-list">
+              <div class="holder-row pressable">
+                <span style="font-size:14.5px;">外观主题</span>
+                <span style="font-size:13px; color:var(--sage); font-weight:500;">晨雾浅色</span>
+              </div>
+              <div class="holder-row">
+                <span style="font-size:14.5px;">A 股红涨绿跌</span>
+                <div class="toggle-coral pressable"><div class="toggle-knob"></div></div>
+              </div>
+              <div class="holder-row pressable">
+                <span style="font-size:14.5px;">异动判定阈值</span>
+                <span style="font-size:13px; color:var(--ink-2);" class="num">≥3% / ≥1亿</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="tab-bar">
+            <div class="tab-item pressable">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.8"/><path d="M12 12L17 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
+              <span>雷达</span>
+            </div>
+            <div class="tab-item pressable">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M4 17l5-5 4 3 7-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>走势</span>
+            </div>
+            <div class="tab-item pressable">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M12 3.8l2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8L12 3.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+              <span>自选</span>
+            </div>
+            <div class="tab-item pressable active">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M18 6l-1.4 1.4M7.4 16.6L6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              <span>设置</span>
+            </div>
+          </div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 5: LIGHT VS SOFT FOREST DARK ==================== -->
+  <section class="view-block" id="view-themes">
+    <div class="scene-label">05 · 日夜双色主题对比（晨雾鼠尾草浅色 vs 柔暗森系夜间）</div>
+    <div class="scene">
+      <!-- Left: Morning Mist Light -->
+      <div class="iphone">
+        <div class="screen" id="compare-light-host"></div>
+      </div>
+      <!-- Right: Soft Forest Dark -->
+      <div class="iphone bezel-dark">
+        <div class="screen theme-dark" id="compare-dark-host"></div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const view = params.get("view") || "all";
+  document.body.setAttribute("data-view", view);
+
+  // Clone Light Radar screen cleanly for Theme Comparison (preserving Light vs Dark visual fidelity)
+  const srcScreen = document.getElementById("radar-light-clone");
+  if (srcScreen) {
+    const lightHost = document.getElementById("compare-light-host");
+    const darkHost = document.getElementById("compare-dark-host");
+    if (lightHost) lightHost.innerHTML = srcScreen.innerHTML;
+    if (darkHost) {
+      darkHost.innerHTML = srcScreen.innerHTML;
+      // Fix inline pastel icon backgrounds inside dark mode for authentic Soft Forest contrast
+      const iconCircles = darkHost.querySelectorAll(".ind-icon-circle");
+      if (iconCircles[0]) { iconCircles[0].style.background = "rgba(59,130,246,0.16)"; iconCircles[0].style.color = "#60A5FA"; }
+      if (iconCircles[1]) { iconCircles[1].style.background = "rgba(76,195,152,0.16)"; iconCircles[1].style.color = "#4CC398"; }
+      if (iconCircles[2]) { iconCircles[2].style.background = "rgba(224,173,86,0.16)"; iconCircles[2].style.color = "#E0AD56"; }
+      // Fix right fade mask of horizontal story rail in dark mode
+      darkHost.querySelectorAll(".hero-watermark path, .hero-watermark circle, .brand svg path, .brand svg circle").forEach(el => {
+        if (el.getAttribute("stroke") === "#2E8B6A") el.setAttribute("stroke", "#4CC398");
+        if (el.getAttribute("fill") === "#2E8B6A") el.setAttribute("fill", "#4CC398");
+      });
+    }
+  }
+
+  // Interactive Institution Filter
+  const instData = {
+    all:      { mv: "¥1.28", unit: "万亿", etfs: "52 只标的", inds: "19 个行业" },
+    huijin:   { mv: "¥6,742", unit: "亿",   etfs: "21 只标的", inds: "2 个行业" },
+    huijinam: { mv: "¥6,045", unit: "亿",   etfs: "38 只标的", inds: "15 个行业" },
+    ssf:      { mv: "¥18.9",  unit: "亿",   etfs: "3 只标的",  inds: "1 个行业" },
+    csf:      { mv: "¥19.6",  unit: "亿",   etfs: "4 只标的",  inds: "2 个行业" }
+  };
+
+  document.querySelectorAll("#inst-rail .inst-chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      document.querySelectorAll("#inst-rail .inst-chip").forEach(c => c.classList.remove("active"));
+      chip.classList.add("active");
+      const d = instData[chip.dataset.inst];
+      if (!d) return;
+      const mvEl = document.getElementById("hero-mv");
+      mvEl.style.opacity = "0.45";
+      setTimeout(() => {
+        mvEl.innerHTML = `${d.mv}<span>${d.unit}</span>`;
+        document.getElementById("hero-etfs").textContent = d.etfs;
+        document.getElementById("hero-inds").textContent = d.inds;
+        mvEl.style.opacity = "1";
+      }, 95);
+    });
+  });
+
+  // Interactive Chart Range Switcher
+  const curves = {
+    "1M":  "M6 94 C46 88, 80 92, 138 76 C178 68, 224 58, 292 38",
+    "3M":  "M6 112 C40 105, 70 110, 114 90 C150 76, 186 78, 222 68 C250 58, 276 44, 292 38",
+    "6M":  "M6 122 C54 114, 102 98, 150 105 C198 82, 246 60, 292 38",
+    "1Y":  "M6 128 C64 118, 122 124, 180 96 C238 64, 266 48, 292 38",
+    "ALL": "M6 130 C78 122, 150 94, 222 76 C258 58, 276 46, 292 38"
+  };
+
+  document.querySelectorAll("#etf-range-bar .seg-soft-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#etf-range-bar .seg-soft-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      const path = curves[btn.dataset.r];
+      if (!path) return;
+      document.getElementById("etf-line").setAttribute("d", path);
+      document.getElementById("etf-area").setAttribute("d", path + " L292 136 L6 136 Z");
+    });
+  });
+</script>
+</body>
+</html>
