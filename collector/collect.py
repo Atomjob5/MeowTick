@@ -1,0 +1,995 @@
+# -*- coding: utf-8 -*-
+"""
+MeowTick 采集主程序（100% 沿用 H-Jett/etf-radar 口径，写入 Supabase Postgres）。
+"""
+import os
+import sys
+import time
+import random
+import logging
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutTimeout
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import requests
+import config as C
+from config import is_nt_holder, normalize_nt_group
+from industry import classify, INDUSTRY_ORDER
+import sources as S
+import signals as SIG
+from supabase_sync import SupabaseStore
+
+CN_TZ = timezone(timedelta(hours=8))
+SKIP = "skip"
+
+log = logging.getLogger("collect")
+
+
+def setup_logging():
+    os.makedirs(C.LOG_DIR, exist_ok=True)
+    logfile = os.path.join(C.LOG_DIR, "collect.log")
+    fmt = "%(asctime)s [%(levelname)s] %(message)s"
+    logging.basicConfig(
+        level=logging.INFO,
+        format=fmt,
+        datefmt="%H:%M:%S",
+        handlers=[
+            logging.StreamHandler(sys.stdout),
+            logging.FileHandler(logfile, encoding="utf-8"),
+        ],
+    )
+    return logging.getLogger("collect")
+
+
+def init_logging():
+    global log
+    log = setup_logging()
+    return log
+
+
+def now_cn():
+    return datetime.now(CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ------------------------------------------------------------------
+# 运行报告 & 时间预算
+# ------------------------------------------------------------------
+RUN = None
+_DEADLINE = None
+_TRUNCATED = set()
+
+
+def run_start(mode):
+    global RUN
+    RUN = {"mode": mode, "t0": time.time(), "warnings": [], "errors": [], "stats": {}}
+
+
+def run_warn(msg):
+    log.warning(msg)
+    if RUN is not None:
+        RUN["warnings"].append(msg)
+
+
+def run_err(msg):
+    log.error(msg)
+    if RUN is not None:
+        RUN["errors"].append(msg)
+
+
+def start_budget(sec=None):
+    global _DEADLINE
+    _TRUNCATED.clear()
+    sec = C.RUN_BUDGET_SEC if sec is None else sec
+    _DEADLINE = (time.time() + sec) if sec and sec > 0 else None
+    if _DEADLINE:
+        log.info("本次运行时间预算 %gs（%.1f 分钟）", sec, sec / 60.0)
+    else:
+        log.info("本次运行不限时（无时间预算）")
+
+
+def budget_left():
+    return None if _DEADLINE is None else _DEADLINE - time.time()
+
+
+def budget_out(stage):
+    left = budget_left()
+    if left is None or left > 0:
+        return False
+    if stage not in _TRUNCATED:
+        _TRUNCATED.add(stage)
+        run_warn(f"超出运行时间预算：{stage} 本次跳过（下次运行幂等补齐）")
+    return True
+
+
+def was_truncated(*stages):
+    return bool(_TRUNCATED & set(stages)) if stages else bool(_TRUNCATED)
+
+
+def drain_futures(futs, stage):
+    total = len(futs)
+    done = 0
+    try:
+        for fut in as_completed(futs, timeout=budget_left()):
+            done += 1
+            yield done, total, fut
+    except FutTimeout:
+        pending = [f for f in futs if not f.done()]
+        for f in pending:
+            f.cancel()
+        _TRUNCATED.add(stage)
+        run_warn(f"超出运行时间预算：{stage} 只完成 {done}/{total}，剩余 {len(pending)} 项本次跳过")
+
+
+def _record_run(store, trade_date, num_nt_etfs=None, num_industries=None, rescan=False, old_meta=None):
+    warnings = RUN["warnings"] if RUN else []
+    errors = RUN["errors"] if RUN else []
+    level = "error" if errors else ("warning" if warnings else "ok")
+    old_td = (old_meta or {}).get("trade_date")
+    row = {
+        "run_at": datetime.now(CN_TZ).isoformat(),
+        "run_at_cn": now_cn(),
+        "mode": RUN["mode"] if RUN else "?",
+        "status": level,
+        "trade_date": trade_date,
+        "is_new_trading_day": bool(trade_date and old_td and str(trade_date) != str(old_td)),
+        "num_nt_etfs": num_nt_etfs,
+        "num_industries": num_industries,
+        "report_rescan": bool(rescan),
+        "duration_sec": round(time.time() - RUN["t0"], 1) if RUN else None,
+        "warnings_json": warnings,
+        "errors_json": errors,
+        "stats_json": RUN["stats"] if RUN else {},
+    }
+    try:
+        store.insert_collector_run(row)
+    except Exception as exc:  # noqa
+        log.warning("写入 collector_runs 失败: %s", exc)
+    return level
+
+
+def write_run_error(msg, dry_run=False):
+    if RUN is None:
+        run_start("?")
+    run_err(msg)
+    try:
+        store = SupabaseStore(dry_run=dry_run)
+        _record_run(store, None, old_meta=store.get_meta())
+    except Exception:  # noqa
+        pass
+
+
+def succeeded_today(dry_run=False):
+    try:
+        store = SupabaseStore(dry_run=dry_run)
+        today = datetime.now(CN_TZ).strftime("%Y-%m-%d")
+        return store.succeeded_today(today)
+    except Exception:  # noqa
+        return False
+
+
+# ==================================================================
+# 1. 全市场 ETF 基础信息（沪 + 深）
+# ==================================================================
+def build_etf_master():
+    trade_date, sse = S.fetch_sse_shares_latest()
+    szse = S.fetch_szse_list()
+    master = {}
+    for code, info in sse.items():
+        master[code] = {
+            "name": info["name"], "exchange": "sh",
+            "index_name": "", "share": info["share"],
+        }
+    for code, info in szse.items():
+        master[code] = {
+            "name": info["name"], "exchange": "sz",
+            "index_name": info.get("index_name", ""), "share": info["share"],
+        }
+    log.info("全市场 ETF：沪 %d + 深 %d = %d 只", len(sse), len(szse), len(master))
+    if RUN is not None:
+        RUN["stats"]["sse_etfs"] = len(sse)
+        RUN["stats"]["szse_etfs"] = len(szse)
+        RUN["stats"]["trade_date"] = trade_date
+    if not sse:
+        run_warn("上交所份额接口无数据（当日无行情或接口不可达）")
+    if not szse:
+        run_warn("深交所列表接口无数据/不完整")
+    return trade_date, master
+
+
+# ==================================================================
+# 2. 扫描国家队候选
+# ==================================================================
+def scan_candidate(code):
+    time.sleep(random.uniform(0, C.SCAN_DELAY))
+    try:
+        r = requests.get(
+            S.SINA_HOLDER_PAGE.format(code=code),
+            headers=S._SINA_HEADERS,
+            timeout=C.REQUEST_TIMEOUT,
+        )
+        r.encoding = "gbk"
+        text = r.text
+    except Exception:  # noqa
+        return code, [], False
+    dates = S._RE_OPTION.findall(text)
+    hit = any(kw in text for kw in C.NT_KEYWORDS)
+    return code, dates, hit
+
+
+def find_candidates(codes):
+    candidates = {}
+    log.info("开始扫描 %d 只 ETF 的持有人页...", len(codes))
+    with ThreadPoolExecutor(max_workers=C.SCAN_WORKERS) as ex:
+        futs = {ex.submit(scan_candidate, c): c for c in codes}
+        for done, total, fut in drain_futures(futs, "国家队候选扫描"):
+            code, dates, hit = fut.result()
+            if hit and dates:
+                candidates[code] = dates
+            if done % 200 == 0 or done == total:
+                log.info("  扫描进度 %d/%d，累计候选 %d", done, total, len(candidates))
+    log.info("候选国家队 ETF：%d 只", len(candidates))
+    return candidates
+
+
+# ==================================================================
+# 3. 十大持有人明细
+# ==================================================================
+def build_nt_etf(code, dates, master):
+    latest = dates[0]
+    prev = dates[1] if len(dates) > 1 else None
+    holders_latest = S.fetch_holders(code, latest)
+    holders_prev = S.fetch_holders(code, prev) if prev else []
+    time.sleep(random.uniform(0, C.SCAN_DELAY))
+
+    prev_ratio_map = {h["name"]: h["ratio"] for h in holders_prev}
+    prev_amt_map = {h["name"]: h["amount"] for h in holders_prev}
+
+    nt_holders = []
+    nt_amount = nt_ratio = 0.0
+    for h in holders_latest:
+        if not is_nt_holder(h["name"]):
+            continue
+        pr = prev_ratio_map.get(h["name"])
+        nt_holders.append({
+            "name": h["name"],
+            "group": normalize_nt_group(h["name"]),
+            "amount": h["amount"],
+            "ratio": h["ratio"],
+            "prev_ratio": pr,
+            "is_new": pr is None,
+            "delta_ratio": round(h["ratio"] - pr, 4) if pr is not None else None,
+        })
+        nt_amount += h["amount"]
+        nt_ratio += h["ratio"]
+
+    if not nt_holders:
+        return None
+
+    nt_amount_prev = sum(prev_amt_map.get(nh["name"], 0.0) for nh in nt_holders)
+    nt_ratio_prev = sum((nh["prev_ratio"] or 0.0) for nh in nt_holders)
+
+    info = master.get(code, {})
+    name = info.get("name", "")
+    industry = classify(name, info.get("index_name", ""))
+    report_share = (nt_amount / (nt_ratio / 100.0)) if nt_ratio > 0 else 0.0
+
+    return {
+        "code": code,
+        "name": name,
+        "exchange": info.get("exchange", S.exchange_prefix(code)),
+        "industry": industry,
+        "index_name": info.get("index_name", ""),
+        "total_share": info.get("share", 0.0),
+        "report_share": report_share,
+        "close": None,
+        "nt_amount": nt_amount,
+        "nt_amount_prev": nt_amount_prev,
+        "nt_ratio": round(nt_ratio, 4),
+        "nt_ratio_prev": round(nt_ratio_prev, 4),
+        "nt_value": None,
+        "is_new": all(nh["is_new"] for nh in nt_holders),
+        "report_date": latest,
+        "prev_report_date": prev,
+        "nt_holders": sorted(nt_holders, key=lambda x: -x["amount"]),
+        "all_holders": [
+            {
+                "rank": h["rank"],
+                "name": h["name"],
+                "amount": h["amount"],
+                "ratio": h["ratio"],
+                "is_nt": is_nt_holder(h["name"]),
+            }
+            for h in holders_latest
+        ],
+    }
+
+
+def collect_nt_etfs(candidates, master):
+    etfs = []
+    log.info("拉取 %d 只候选 ETF 的十大持有人明细...", len(candidates))
+    with ThreadPoolExecutor(max_workers=C.SCAN_WORKERS) as ex:
+        futs = {ex.submit(build_nt_etf, c, d, master): c for c, d in candidates.items()}
+        for done, total, fut in drain_futures(futs, "候选持有人明细"):
+            try:
+                rec = fut.result()
+            except Exception as e:  # noqa
+                rec = None
+                log.warning("  %s 明细失败：%s", futs[fut], e)
+            if rec:
+                etfs.append(rec)
+            if done % 50 == 0 or done == total:
+                log.info("  明细进度 %d/%d，确认国家队 ETF %d", done, total, len(etfs))
+    log.info("确认国家队 ETF：%d 只", len(etfs))
+    if RUN is not None:
+        RUN["stats"]["candidates"] = len(candidates)
+        RUN["stats"]["nt_etfs"] = len(etfs)
+    return etfs
+
+
+# ==================================================================
+# 4. 价格采集
+# ==================================================================
+def collect_prices(etfs, beg="0", cap_date=None):
+    log.info("采集 %d 只 ETF 收盘价（beg=%s，截至 %s）...", len(etfs), beg, cap_date or "最新")
+
+    def one(rec):
+        series, src = S.fetch_close_series(rec["code"], rec["exchange"], beg=beg)
+        if cap_date:
+            series = [p for p in series if p[0] <= cap_date]
+        time.sleep(random.uniform(0, C.SCAN_DELAY))
+        if not series:
+            return rec["code"], None, [], ""
+        return rec["code"], series[-1][1], series, src
+
+    price_series = {}
+    src_count = Counter()
+    with ThreadPoolExecutor(max_workers=C.PRICE_WORKERS) as ex:
+        futs = {ex.submit(one, r): r for r in etfs}
+        for done, total, fut in drain_futures(futs, "收盘价采集"):
+            code, _close, series, src = fut.result()
+            price_series[code] = series
+            src_count[src] += 1
+            if done % 30 == 0 or done == total:
+                log.info("  价格进度 %d/%d（东财 %d / 新浪兜底 %d）", done, total, src_count["em"], src_count["sina"])
+
+    missing = []
+    for rec in etfs:
+        series = price_series.get(rec["code"], [])
+        if series:
+            close = series[-1][1]
+        else:
+            close = None
+            missing.append(rec["code"])
+        rec["close"] = close
+        rec["nt_value"] = (rec["nt_amount"] * close) if close else None
+
+    if RUN is not None:
+        RUN["stats"]["price_ok"] = len(etfs) - len(missing)
+        RUN["stats"]["price_total"] = len(etfs)
+        if src_count["sina"]:
+            RUN["stats"]["price_from_sina"] = src_count["sina"]
+
+    if missing and len(missing) == len(etfs):
+        run_warn(f"收盘价东财与新浪双源均不可用：{len(missing)} 只 ETF 全部未取到")
+    elif missing:
+        log.info("  %d 只 ETF 本次未取到收盘价（用历史值）", len(missing))
+    if src_count["sina"] >= max(5, len(etfs) // 10):
+        run_warn(f"收盘价主源(东财)不可用，{src_count['sina']}/{len(etfs)} 只 ETF 走新浪兜底取回")
+    return price_series
+
+
+# ==================================================================
+# 5. 份额历史回补
+# ==================================================================
+def backfill_share_history(etfs, trade_date, start_date, existing_by_code=None):
+    sh_codes = {r["code"] for r in etfs if r["exchange"] == "sh"}
+    hist = {r["code"]: [] for r in etfs}
+    by_code = existing_by_code if existing_by_code is not None else {}
+
+    end = datetime.strptime(trade_date, "%Y-%m-%d").date()
+    start = datetime.strptime(start_date, "%Y-%m-%d").date()
+
+    got = 0
+    if sh_codes:
+        all_dates = set().union(*by_code.values()) if by_code else set()
+        lo = min(all_dates) if all_dates else None
+        hi = max(all_dates) if all_dates else None
+        empty = set()
+        todo = []
+        d = end
+        while d >= start:
+            ds = d.strftime("%Y-%m-%d")
+            if all_dates and lo <= ds <= hi:
+                if ds in all_dates and any(ds not in by_code.get(c, empty) for c in sh_codes):
+                    todo.append(ds)
+            else:
+                todo.append(ds)
+            d -= timedelta(days=1)
+        log.info("回补上交所份额：%d 只 ETF，%s→%s，需补 %d 天...", len(sh_codes), start_date, trade_date, len(todo))
+
+        def fetch_day(ds):
+            data = S.fetch_sse_shares(ds)
+            if not data:
+                return None
+            return ds, {c: data[c]["share"] for c in sh_codes if c in data}
+
+        with ThreadPoolExecutor(max_workers=C.SHARE_BACKFILL_WORKERS) as ex:
+            futs = {ex.submit(fetch_day, ds): ds for ds in todo}
+            for done, total, fut in drain_futures(futs, "上交所份额回补"):
+                res = fut.result()
+                if res:
+                    got += 1
+                    ds, day = res
+                    for code, sh in day.items():
+                        hist[code].append([ds, sh])
+                if done % 200 == 0 or done == total:
+                    log.info("  补缺进度 %d/%d（有效交易日 %d）", done, total, got)
+
+    sz_codes = [r["code"] for r in etfs if r["exchange"] == "sz"]
+    if sz_codes:
+        log.info("回补深交所份额：%d 只（fund_jjgm 历史逐日）...", len(sz_codes))
+
+        def sz_one(code):
+            have = by_code.get(code, set())
+            pts = []
+            w_end = end
+            while w_end >= start:
+                w_start = max(start, w_end - timedelta(days=150))
+                for d, v in S.fetch_szse_shares_history(
+                    code, w_start.strftime("%Y-%m-%d"), w_end.strftime("%Y-%m-%d")
+                ):
+                    if d not in have:
+                        pts.append([d, v])
+                w_end = w_start - timedelta(days=1)
+            return code, pts
+
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            futs = {ex.submit(sz_one, c): c for c in sz_codes}
+            for done, total, fut in drain_futures(futs, "深交所份额回补"):
+                code, pts = fut.result()
+                hist[code].extend(pts)
+                if done % 5 == 0 or done == total:
+                    log.info("  深市份额 %d/%d", done, total)
+
+    for c in hist:
+        hist[c].sort(key=lambda x: x[0])
+    log.info("份额回补完成，上交所新增 %d 个交易日", got)
+    if RUN is not None:
+        RUN["stats"]["share_days_added"] = got
+    return hist
+
+
+# ==================================================================
+# 5b. 历史报告期国家队持仓
+# ==================================================================
+def _scan_nt_periods(code):
+    dates = S.fetch_report_dates(code)
+    if C.HOLDER_HISTORY_MAX_PERIODS:
+        dates = dates[: C.HOLDER_HISTORY_MAX_PERIODS]
+    out = {}
+    for d in dates:
+        hs = S.fetch_holders(code, d)
+        amt = sum(h["amount"] for h in hs if is_nt_holder(h["name"]))
+        rat = sum(h["ratio"] for h in hs if is_nt_holder(h["name"]))
+        if amt > 0 and rat > 0:
+            out[d] = (amt, rat, amt / (rat / 100.0))
+        time.sleep(random.uniform(0, C.SCAN_DELAY))
+    return out
+
+
+def collect_holder_period_rows(etfs):
+    ind_of = {r["code"]: r["industry"] for r in etfs}
+    name_of = {r["code"]: r["name"] for r in etfs}
+    codes = [r["code"] for r in etfs]
+    rows = []
+    log.info("爬取 %d 只国家队 ETF 的全部历史报告期持有人...", len(codes))
+    with ThreadPoolExecutor(max_workers=C.SCAN_WORKERS) as ex:
+        futs = {ex.submit(_scan_nt_periods, c): c for c in codes}
+        for done, total, fut in drain_futures(futs, "历史报告期持有人"):
+            code = futs[fut]
+            try:
+                per = fut.result()
+            except Exception:  # noqa
+                per = {}
+            for d, (amt, rat, rshare) in per.items():
+                rows.append({
+                    "code": code,
+                    "report_date": d,
+                    "name": name_of.get(code, ""),
+                    "industry": ind_of.get(code, "其他主题"),
+                    "nt_amount": round(amt),
+                    "nt_ratio": round(rat, 2),
+                    "report_share": round(rshare),
+                })
+            if done % 20 == 0 or done == total:
+                log.info("  报告期进度 %d/%d", done, total)
+    return rows
+
+
+# ==================================================================
+# 6. 行业时间序列 & 快照聚合
+# ==================================================================
+def build_industry_timeseries(etfs, share_hist):
+    share_map = {c: dict(s) for c, s in share_hist.items()}
+    all_dates = set()
+    for s in share_map.values():
+        all_dates.update(s.keys())
+    dates = sorted(all_dates)
+    if not dates:
+        return {"dates": [], "industries": {}}
+
+    ind_members = defaultdict(list)
+    for r in etfs:
+        if len(share_map.get(r["code"], {})) >= 1:
+            ind_members[r["industry"]].append(r)
+
+    out = {}
+    for ind, members in ind_members.items():
+        daily = [r for r in members if len(share_map.get(r["code"], {})) >= C.MIN_DAILY_POINTS]
+        ts_share = []
+        for d in dates:
+            tot = 0.0
+            has = False
+            for r in daily:
+                sh = share_map.get(r["code"], {}).get(d)
+                if sh is not None:
+                    tot += sh
+                    has = True
+            ts_share.append(round(tot) if has else None)
+        out[ind] = {
+            "total_share": ts_share,
+            "num_etfs": len(members),
+            "daily_members": len(daily),
+            "codes": [r["code"] for r in members],
+        }
+    return {"dates": dates, "industries": out}
+
+
+def aggregate_industries(etfs):
+    by_ind = {}
+    for r in etfs:
+        ind = r["industry"]
+        b = by_ind.setdefault(ind, {
+            "industry": ind,
+            "num_etfs": 0,
+            "nt_amount": 0.0,
+            "nt_amount_prev": 0.0,
+            "nt_value": 0.0,
+            "total_share": 0.0,
+            "report_share": 0.0,
+            "_ratio_w": 0.0,
+            "groups": {},
+            "new_entries": 0,
+        })
+        b["num_etfs"] += 1
+        b["nt_amount"] += r["nt_amount"]
+        b["nt_amount_prev"] += r["nt_amount_prev"]
+        b["nt_value"] += r["nt_value"] or 0.0
+        b["total_share"] += r["total_share"] or 0.0
+        b["report_share"] += r.get("report_share", 0.0)
+        b["_ratio_w"] += r["nt_ratio"] * r["nt_amount"]
+        if r["is_new"]:
+            b["new_entries"] += 1
+        for nh in r["nt_holders"]:
+            g = nh["group"] or "其他"
+            b["groups"][g] = b["groups"].get(g, 0.0) + nh["amount"]
+
+    industries = []
+    for ind, b in by_ind.items():
+        b["nt_ratio"] = round(b["_ratio_w"] / b["nt_amount"], 2) if b["nt_amount"] else 0.0
+        b.pop("_ratio_w", None)
+        chg = b["nt_amount"] - b["nt_amount_prev"]
+        b["amount_change"] = chg
+        b["amount_change_pct"] = round(chg / b["nt_amount_prev"], 4) if b["nt_amount_prev"] else None
+        b["groups"] = dict(sorted(b["groups"].items(), key=lambda kv: -kv[1]))
+        b["order"] = INDUSTRY_ORDER.index(ind) if ind in INDUSTRY_ORDER else 999
+        industries.append(b)
+
+    industries.sort(key=lambda x: -(x["nt_value"] or x["nt_amount"]))
+    return industries
+
+
+def build_supabase_rows(
+    trade_date,
+    etfs,
+    industries,
+    price_series,
+    share_hist,
+    industry_ts,
+    holder_periods_list,
+    existing_id_map=None,
+):
+    """构建写入 Supabase 各表的规范化字典列表。"""
+    prev_trade_date, anomaly_etf_count, total_net_flow = SIG.compute_etf_signals(
+        etfs, share_hist, price_series, trade_date
+    )
+    anomaly_ind_count, _id_map = SIG.compute_industry_signals(
+        industries, etfs, industry_ts, trade_date, existing_id_map=existing_id_map
+    )
+
+    rc = Counter(r["report_date"] for r in etfs if r.get("report_date"))
+    pc = Counter(r["prev_report_date"] for r in etfs if r.get("prev_report_date"))
+    report_date = rc.most_common(1)[0][0] if rc else None
+    prev_report_date = pc.most_common(1)[0][0] if pc else None
+
+    all_years = sorted({
+        d[:4]
+        for c in share_hist
+        for d, _ in share_hist[c]
+    } | {
+        d[:4]
+        for c in price_series
+        for d, _ in price_series[c]
+    })
+
+    now_iso = datetime.now(CN_TZ).isoformat()
+    meta_row = {
+        "id": 1,
+        "trade_date": trade_date,
+        "prev_trade_date": prev_trade_date,
+        "report_date": report_date,
+        "prev_report_date": prev_report_date,
+        "num_nt_etfs": len(etfs),
+        "num_industries": len(industries),
+        "total_nt_amount": sum(r["nt_amount"] for r in etfs),
+        "total_nt_value": sum(r["nt_value"] or 0.0 for r in etfs),
+        "anomaly_industry_count": anomaly_ind_count,
+        "anomaly_etf_count": anomaly_etf_count,
+        "net_flow_1d_yuan": total_net_flow,
+        "industry_order": INDUSTRY_ORDER,
+        "nt_groups": [g for g, _ in C.NT_GROUPS],
+        "series_years": all_years,
+        "holder_periods": sorted(set(holder_periods_list)),
+        "generated_at": now_cn(),
+        "generated_at_iso": now_iso,
+    }
+
+    industry_rows = [
+        {
+            "industry": ind["industry"],
+            "id": ind["id"],
+            "display_order": ind["display_order"],
+            "num_etfs": ind["num_etfs"],
+            "daily_members": ind["daily_members"],
+            "nt_amount": ind["nt_amount"],
+            "nt_amount_prev": ind["nt_amount_prev"],
+            "nt_value": ind["nt_value"],
+            "nt_ratio": ind["nt_ratio"],
+            "total_share": ind["total_share"],
+            "report_share": ind["report_share"],
+            "amount_change": ind["amount_change"],
+            "amount_change_pct": ind["amount_change_pct"],
+            "new_entries": ind["new_entries"],
+            "groups_json": ind["groups"],
+            "delta_share_1d": ind["delta_share_1d"],
+            "delta_share_1d_pct": ind["delta_share_1d_pct"],
+            "est_net_flow_1d": ind["est_net_flow_1d"],
+            "delta_share_5d_pct": ind["delta_share_5d_pct"],
+            "sparkline_10d": ind["sparkline_10d"],
+            "is_anomaly": ind["is_anomaly"],
+            "anomaly_reason": ind["anomaly_reason"],
+            "updated_at": now_iso,
+        }
+        for ind in industries
+    ]
+
+    etfs_sorted = sorted(etfs, key=lambda x: -(x["nt_value"] or x["nt_amount"]))
+    etf_rows = []
+    for r in etfs_sorted:
+        code = r["code"]
+        yrs = sorted(
+            {d[:4] for d, _ in share_hist.get(code, [])}
+            | {d[:4] for d, _ in price_series.get(code, [])}
+        )
+        etf_rows.append({
+            "code": code,
+            "name": r["name"],
+            "exchange": r["exchange"],
+            "industry": r["industry"],
+            "index_name": r.get("index_name", ""),
+            "close": r.get("close"),
+            "total_share": r.get("total_share", 0.0),
+            "report_share": r.get("report_share", 0.0),
+            "nt_amount": r["nt_amount"],
+            "nt_amount_prev": r["nt_amount_prev"],
+            "nt_ratio": r["nt_ratio"],
+            "nt_ratio_prev": r["nt_ratio_prev"],
+            "nt_value": r.get("nt_value"),
+            "is_new": bool(r.get("is_new", False)),
+            "report_date": r.get("report_date"),
+            "prev_report_date": r.get("prev_report_date"),
+            "nt_holders_json": r["nt_holders"],
+            "all_holders_json": r["all_holders"],
+            "delta_share_1d": r["delta_share_1d"],
+            "delta_share_1d_pct": r["delta_share_1d_pct"],
+            "est_net_flow_1d": r["est_net_flow_1d"],
+            "delta_share_5d_pct": r["delta_share_5d_pct"],
+            "delta_share_20d_pct": r["delta_share_20d_pct"],
+            "sparkline_10d": r["sparkline_10d"],
+            "is_anomaly": r["is_anomaly"],
+            "anomaly_tags": r["anomaly_tags"],
+            "years": yrs,
+            "updated_at": now_iso,
+        })
+
+    return meta_row, industry_rows, etf_rows
+
+
+# ==================================================================
+# 7. 主流程：Init / Daily / Deep History
+# ==================================================================
+def _merge_series_dicts(etfs, old_prices, old_shares, new_prices, new_shares, trade_date):
+    price_series, share_hist = {}, {}
+    for r in etfs:
+        code = r["code"]
+        pm = dict(old_prices.get(code, {}))
+        sm = dict(old_shares.get(code, {}))
+        for d, v in new_prices.get(code, []):
+            if d <= trade_date:
+                pm[d] = v
+        for d, v in new_shares.get(code, []):
+            if d <= trade_date:
+                sm[d] = v
+        price_series[code] = sorted(([d, v] for d, v in pm.items() if d <= trade_date), key=lambda x: x[0])
+        share_hist[code] = sorted(([d, v] for d, v in sm.items() if d <= trade_date), key=lambda x: x[0])
+        if r.get("close") is None and price_series[code]:
+            r["close"] = price_series[code][-1][1]
+            r["nt_value"] = (r["nt_amount"] * r["close"]) if r.get("nt_amount") else None
+    return price_series, share_hist
+
+
+def _series_upsert_rows(etfs, new_prices, new_shares, trade_date):
+    merged = {}
+    for r in etfs:
+        code = r["code"]
+        for d, v in new_prices.get(code, []):
+            if d <= trade_date:
+                merged.setdefault((code, d), {"code": code, "trade_date": d})["close_price"] = v
+        for d, v in new_shares.get(code, []):
+            if d <= trade_date:
+                merged.setdefault((code, d), {"code": code, "trade_date": d})["total_share"] = v
+    return list(merged.values())
+
+
+def _trends_upsert_rows(industry_ts, only_since_date=None):
+    dates = industry_ts.get("dates", [])
+    rows = []
+    for ind, info in industry_ts.get("industries", {}).items():
+        for d, val in zip(dates, info["total_share"]):
+            if only_since_date and d < only_since_date:
+                continue
+            rows.append({
+                "industry": ind,
+                "trade_date": d,
+                "total_share": val,
+                "num_etfs": info["num_etfs"],
+                "daily_members": info["daily_members"],
+            })
+    return rows
+
+
+def run_init(start_date=None, no_holder_history=False, dry_run=False):
+    t0 = time.time()
+    run_start("init")
+    store = SupabaseStore(dry_run=dry_run)
+    old_meta = store.get_meta()
+    start_date = start_date or C.DEFAULT_START_DATE
+    beg = start_date.replace("-", "")
+    log.info("===== 初始化/全量采集开始 %s（起始 %s）=====", now_cn(), start_date)
+
+    trade_date, master = build_etf_master()
+    if not master or not trade_date:
+        run_warn(f"交易所接口本次整体不可达（trade_date={trade_date}）→ 跳过本次")
+        _record_run(store, trade_date, old_meta=old_meta)
+        return SKIP
+
+    candidates = find_candidates(list(master.keys()))
+    etfs = collect_nt_etfs(candidates, master)
+    if was_truncated("国家队候选扫描", "候选持有人明细"):
+        run_warn("全市场重扫未跑完 → 跳过本次（不写盘，避免 universe 不完整）")
+        _record_run(store, trade_date, old_meta=old_meta)
+        return SKIP
+    if not etfs:
+        run_err("未发现国家队 ETF，终止（不写盘）")
+        _record_run(store, trade_date, old_meta=old_meta)
+        return False
+
+    codes = [r["code"] for r in etfs]
+    existing_by_code = store.get_existing_share_dates_by_code()
+    old_prices, old_shares = store.get_series_for_codes(codes)
+    new_prices = collect_prices(etfs, beg=beg, cap_date=trade_date)
+    new_shares = backfill_share_history(etfs, trade_date, start_date, existing_by_code=existing_by_code)
+
+    price_series, share_hist = _merge_series_dicts(etfs, old_prices, old_shares, new_prices, new_shares, trade_date)
+
+    skip_holders = no_holder_history or budget_out("历史报告期持有人")
+    holder_rows = [] if skip_holders else collect_holder_period_rows(etfs)
+    if holder_rows:
+        store.upsert_holder_periods(holder_rows)
+        all_periods = sorted({r["report_date"] for r in holder_rows})
+    else:
+        all_periods = old_meta.get("holder_periods") or []
+
+    daily_rows = _series_upsert_rows(etfs, new_prices, new_shares, trade_date)
+    store.upsert_daily_series(daily_rows)
+
+    industry_ts = build_industry_timeseries(etfs, share_hist)
+    trend_rows = _trends_upsert_rows(industry_ts)
+    store.upsert_industry_trends(trend_rows)
+
+    industries = aggregate_industries(etfs)
+    id_map = store.get_industry_id_map()
+    meta_row, industry_rows, etf_rows = build_supabase_rows(
+        trade_date, etfs, industries, price_series, share_hist,
+        industry_ts, all_periods, existing_id_map=id_map,
+    )
+    store.sync_full_snapshot(meta_row, industry_rows, etf_rows)
+    _record_run(
+        store, trade_date, num_nt_etfs=len(etfs),
+        num_industries=len(industries), rescan=True, old_meta=old_meta,
+    )
+    log.info("===== 初始化完成，用时 %.1fs，国家队 ETF %d 只、行业 %d 个 =====", time.time() - t0, len(etfs), len(industries))
+    return True
+
+
+def newer_report_available(etf_codes, known_report_date):
+    if not known_report_date:
+        return True
+    sample = etf_codes[:20]
+    log.info("检测半年报/年报是否发布：抽查 %d 只 ETF...", len(sample))
+    latest_dates = []
+    with ThreadPoolExecutor(max_workers=C.SCAN_WORKERS) as ex:
+        for dates in ex.map(S.fetch_report_dates, sample):
+            if dates:
+                latest_dates.append(dates[0])
+    if not latest_dates:
+        log.warning("未取到报告期，保守起见不触发全量")
+        return False
+    mode_date = Counter(latest_dates).most_common(1)[0][0]
+    if mode_date > str(known_report_date):
+        log.info("发现新报告期 %s（原 %s）→ 触发全量重扫", mode_date, known_report_date)
+        return True
+    log.info("最新报告期众数仍为 %s，无需重扫持有人", known_report_date)
+    return False
+
+
+def run_daily(no_report_check=False, dry_run=False):
+    t0 = time.time()
+    run_start("daily")
+    store = SupabaseStore(dry_run=dry_run)
+    old_meta = store.get_meta()
+    old_etfs = store.get_etfs()
+    if not old_meta or not old_etfs:
+        log.warning("Supabase 无既有数据 → 回退初始化")
+        return run_init(dry_run=dry_run)
+
+    old_codes = [r["code"] for r in old_etfs]
+    if not no_report_check and newer_report_available(old_codes, old_meta.get("report_date")):
+        log.info("检测到新报告期 → 升级为初始化")
+        return run_init(dry_run=dry_run)
+
+    trade_date, master = build_etf_master()
+    if not master or not trade_date:
+        run_warn(f"交易所接口本次整体不可达（trade_date={trade_date}）→ 跳过本次")
+        _record_run(store, trade_date, old_meta=old_meta)
+        return SKIP
+
+    if str(old_meta.get("trade_date")) == str(trade_date):
+        log.info("行情日 %s 已是最新、无新增 → 短路并写入保活心跳", trade_date)
+        RUN["stats"]["no_new_trading_day"] = True
+        RUN["stats"]["already_latest"] = True
+        _record_run(
+            store, trade_date,
+            num_nt_etfs=old_meta.get("num_nt_etfs"),
+            num_industries=old_meta.get("num_industries"),
+            rescan=False, old_meta=old_meta,
+        )
+        return True
+
+    # 从既有 Supabase etfs 行还原内存结构
+    etfs = []
+    for row in old_etfs:
+        code = row["code"]
+        sh = master[code]["share"] if code in master else row.get("total_share", 0.0)
+        etfs.append({
+            "code": code,
+            "name": row["name"],
+            "exchange": row["exchange"],
+            "industry": row["industry"],
+            "index_name": row.get("index_name", ""),
+            "total_share": sh,
+            "report_share": row.get("report_share", 0.0),
+            "close": row.get("close"),
+            "nt_amount": row.get("nt_amount", 0.0),
+            "nt_amount_prev": row.get("nt_amount_prev", 0.0),
+            "nt_ratio": row.get("nt_ratio", 0.0),
+            "nt_ratio_prev": row.get("nt_ratio_prev", 0.0),
+            "nt_value": row.get("nt_value"),
+            "is_new": bool(row.get("is_new", False)),
+            "report_date": row.get("report_date"),
+            "prev_report_date": row.get("prev_report_date"),
+            "nt_holders": row.get("nt_holders_json") or [],
+            "all_holders": row.get("all_holders_json") or [],
+        })
+
+    td_obj = datetime.strptime(trade_date, "%Y-%m-%d").date()
+    beg = (td_obj - timedelta(days=60)).strftime("%Y%m%d")
+    recent_start = (td_obj - timedelta(days=25)).strftime("%Y-%m-%d")
+    lookback_60d = (td_obj - timedelta(days=60)).strftime("%Y-%m-%d")
+
+    old_prices, old_shares = store.get_series_for_codes(old_codes, since_date=lookback_60d)
+    existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
+
+    new_prices = collect_prices(etfs, beg=beg, cap_date=trade_date)
+    new_shares = backfill_share_history(etfs, trade_date, recent_start, existing_by_code=existing_by_code)
+
+    price_series, share_hist = _merge_series_dicts(etfs, old_prices, old_shares, new_prices, new_shares, trade_date)
+    daily_rows = _series_upsert_rows(etfs, new_prices, new_shares, trade_date)
+    store.upsert_daily_series(daily_rows)
+
+    industry_ts = build_industry_timeseries(etfs, share_hist)
+    trend_rows = _trends_upsert_rows(industry_ts, only_since_date=recent_start)
+    store.upsert_industry_trends(trend_rows)
+
+    industries = aggregate_industries(etfs)
+    id_map = store.get_industry_id_map()
+    meta_row, industry_rows, etf_rows = build_supabase_rows(
+        trade_date, etfs, industries, price_series, share_hist,
+        industry_ts, old_meta.get("holder_periods") or [], existing_id_map=id_map,
+    )
+    store.sync_full_snapshot(meta_row, industry_rows, etf_rows)
+    _record_run(
+        store, trade_date, num_nt_etfs=len(etfs),
+        num_industries=len(industries), rescan=False, old_meta=old_meta,
+    )
+    log.info("===== 每日增量完成，用时 %.1fs =====", time.time() - t0)
+    return True
+
+
+def run_deep_history(dry_run=False):
+    t0 = time.time()
+    run_start("deep")
+    store = SupabaseStore(dry_run=dry_run)
+    trade_date, master = build_etf_master()
+    if not master or not trade_date:
+        run_err("无法获取全市场列表，终止")
+        _record_run(store, trade_date)
+        return False
+
+    codes = list(master.keys())
+    log.info("深度历史回补：扫描全市场 %d 只 ETF...", len(codes))
+    rows = []
+    found = 0
+    with ThreadPoolExecutor(max_workers=C.SCAN_WORKERS) as ex:
+        futs = {ex.submit(_scan_nt_periods, c): c for c in codes}
+        for done, total, fut in drain_futures(futs, "全市场历史报告期扫描"):
+            code = futs[fut]
+            try:
+                per = fut.result()
+            except Exception:  # noqa
+                per = {}
+            if per:
+                found += 1
+                info = master.get(code, {})
+                ind = classify(info.get("name", ""), info.get("index_name", ""))
+                for d, (amt, rat, rshare) in per.items():
+                    rows.append({
+                        "code": code,
+                        "report_date": d,
+                        "name": info.get("name", ""),
+                        "industry": ind,
+                        "nt_amount": round(amt),
+                        "nt_ratio": round(rat, 2),
+                        "report_share": round(rshare),
+                    })
+            if done % 100 == 0 or done == total:
+                log.info("  全市场扫描 %d/%d，历史国家队 ETF %d 只", done, total, found)
+
+    store.upsert_holder_periods(rows)
+    RUN["stats"]["deep_found"] = found
+    RUN["stats"]["deep_scanned"] = len(codes)
+    _record_run(store, trade_date)
+    log.info("===== 深度回补完成，用时 %.0fs：历史国家队 ETF %d 只 =====", time.time() - t0, found)
+    return True

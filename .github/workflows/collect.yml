@@ -1,0 +1,57 @@
+name: MeowTick 采集国家队 ETF 数据
+
+on:
+  schedule:
+    # 4 个错峰槽位（北京时间 09:23 / 10:07 / 10:47 / 11:31），兼顾防风控重试与 Supabase 免费版全年保活
+    - cron: "23 1 * * *"
+    - cron: "7 2 * * *"
+    - cron: "47 2 * * *"
+    - cron: "31 3 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "采集模式：daily=每日增量；init=初始化/全量"
+        type: choice
+        default: daily
+        options: [daily, init]
+      start:
+        description: "init 模式的起始日 YYYY-MM-DD（留空用默认 2016-01-01）"
+        required: false
+        default: ""
+
+concurrency:
+  group: meowtick-collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 安装 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: pip install -r collector/requirements.txt
+
+      - name: 运行采集并写入 Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          RUN_BUDGET_SEC: "1080"
+          STRICT: ${{ github.event.schedule == '31 3 * * *' && '--strict-source' || '' }}
+        run: |
+          if [ "${{ github.event.inputs.mode }}" = "init" ]; then
+            if [ -n "${{ github.event.inputs.start }}" ]; then
+              python collector/init.py --start "${{ github.event.inputs.start }}"
+            else
+              python collector/init.py
+            fi
+          else
+            python collector/daily.py $STRICT
+          fi

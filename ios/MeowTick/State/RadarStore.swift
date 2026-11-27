@@ -1,0 +1,396 @@
+import Foundation
+import Observation
+
+public enum SyncState: Equatable, Sendable {
+    case seedOnly
+    case syncing
+    case live(latencyMs: Int)
+    case offlineCached(reason: String)
+
+    public var pillLabel: String {
+        switch self {
+        case .seedOnly: return "内置快照"
+        case .syncing: return "同步中..."
+        case .live: return "盘后更新"
+        case .offlineCached: return "离线缓存"
+        }
+    }
+
+    public var isHealthyLive: Bool {
+        if case .live = self { return true }
+        return false
+    }
+}
+
+public struct FilteredHeroSummary: Sendable, Equatable {
+    public let totalValue: Double
+    public let etfCount: Int
+    public let industryCount: Int
+    public let netFlow1d: Double
+}
+
+public struct FilteredIndustryRow: Identifiable, Hashable, Sendable {
+    public let item: IndustryItem
+    public let filteredValue: Double
+    public let filteredEtfCount: Int
+    public let filteredAmount: Double
+
+    public var id: String { item.industry }
+}
+
+@MainActor
+@Observable
+public final class RadarStore {
+    public private(set) var snapshot: RadarSnapshot
+    public private(set) var syncState: SyncState = .seedOnly
+    public private(set) var lastLatencyMs: Int?
+    public private(set) var cacheBytes: Int64 = 0
+    public private(set) var lastErrorMessage: String?
+
+    public var selectedInstitution: InstitutionFilter = .all
+
+    private let client: SupabaseClient
+    private let cache: DiskCacheStore
+
+    private var etfSeriesCache: [String: [ETFDailyPoint]] = [:]
+    private var etfHoldersCache: [String: ETFHoldersDetail] = [:]
+    private var industryTrendCache: [String: [IndustryDailyPoint]] = [:]
+    private var holderPeriodsCache: [IndustryHolderPeriod] = []
+    private var collectorRunsCache: [CollectorRun]?
+
+    private static let snapshotCacheKey = "radar_snapshot_v1"
+
+    public init(
+        client: SupabaseClient = SupabaseClient(),
+        cache: DiskCacheStore = .shared
+    ) {
+        self.client = client
+        self.cache = cache
+        self.snapshot = SeedDataLoader.loadSnapshot() ?? RadarSnapshot(
+            meta: nil, industries: [], etfBriefs: [], recentRuns16: []
+        )
+    }
+
+    // MARK: - 3-Step Offline-First Boot & Refresh
+
+    public func bootstrap() async {
+        if let cached = await cache.load(RadarSnapshot.self, key: Self.snapshotCacheKey) {
+            self.snapshot = cached
+            self.syncState = .offlineCached(reason: "已加载本地缓存")
+        }
+        cacheBytes = await cache.totalCacheBytes()
+        await refresh(forceFull: false)
+    }
+
+    public func refresh(forceFull: Bool = true) async {
+        let cfg = SupabaseConfig.current()
+        guard cfg.isConfigured else {
+            syncState = await cache.exists(key: Self.snapshotCacheKey)
+                ? .offlineCached(reason: "未配置 Supabase")
+                : .seedOnly
+            lastErrorMessage = nil
+            cacheBytes = await cache.totalCacheBytes()
+            return
+        }
+
+        syncState = .syncing
+        lastErrorMessage = nil
+
+        do {
+            // Step 2: Version probe
+            let (probe, probeMs) = try await client.probeMeta()
+            lastLatencyMs = probeMs
+
+            let currentMeta = snapshot.meta
+            let hasLocal = await cache.exists(key: Self.snapshotCacheKey)
+            let upToDate = !forceFull
+                && hasLocal
+                && currentMeta?.tradeDate == probe.tradeDate
+                && currentMeta?.generatedAtIso == probe.generatedAtIso
+
+            if upToDate {
+                syncState = .live(latencyMs: probeMs)
+                cacheBytes = await cache.totalCacheBytes()
+                return
+            }
+
+            // Step 3: Fetch full lightweight snapshot (~30KB)
+            let (fresh, fullMs) = try await client.fetchRadarSnapshot()
+            self.snapshot = fresh
+            self.lastLatencyMs = fullMs
+            self.syncState = .live(latencyMs: fullMs)
+            try? await cache.save(fresh, key: Self.snapshotCacheKey)
+            cacheBytes = await cache.totalCacheBytes()
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            syncState = .offlineCached(reason: error.localizedDescription)
+            cacheBytes = await cache.totalCacheBytes()
+        }
+    }
+
+    public func clearDiskCache() async {
+        try? await cache.clearAll()
+        etfSeriesCache.removeAll()
+        etfHoldersCache.removeAll()
+        industryTrendCache.removeAll()
+        holderPeriodsCache.removeAll()
+        collectorRunsCache = nil
+        cacheBytes = 0
+        if let seed = SeedDataLoader.loadSnapshot() {
+            snapshot = seed
+        }
+        syncState = SupabaseConfig.current().isConfigured ? .seedOnly : .seedOnly
+    }
+
+    // MARK: - Live Institution Filtering
+
+    public var heroSummary: FilteredHeroSummary {
+        if selectedInstitution == .all {
+            return FilteredHeroSummary(
+                totalValue: snapshot.meta?.totalNtValue ?? snapshot.industries.reduce(0) { $0 + $1.ntValue },
+                etfCount: snapshot.meta?.numNtEtfs ?? snapshot.etfBriefs.count,
+                industryCount: snapshot.meta?.numIndustries ?? snapshot.industries.count,
+                netFlow1d: snapshot.meta?.netFlow1dYuan ?? 0
+            )
+        }
+
+        let matching = snapshot.etfBriefs.filter { $0.ntAmount(for: selectedInstitution) > 0 }
+        let totalVal = matching.reduce(0.0) { $0 + $1.ntValue(for: selectedInstitution) }
+        let industriesSet = Set(matching.map(\.industry))
+        let flow = matching.reduce(0.0) { acc, e in
+            guard let f = e.estNetFlow1d, e.ntAmount > 0 else { return acc }
+            let weight = e.ntAmount(for: selectedInstitution) / e.ntAmount
+            return acc + f * weight
+        }
+        return FilteredHeroSummary(
+            totalValue: totalVal,
+            etfCount: matching.count,
+            industryCount: industriesSet.count,
+            netFlow1d: flow
+        )
+    }
+
+    public var anomalyIndustries: [IndustryItem] {
+        let filteredNames = Set(filteredIndustries.map(\.item.industry))
+        return snapshot.industries.filter { $0.isAnomaly && filteredNames.contains($0.industry) }
+    }
+
+    public var filteredIndustries: [FilteredIndustryRow] {
+        if selectedInstitution == .all {
+            return snapshot.industries.map {
+                FilteredIndustryRow(
+                    item: $0,
+                    filteredValue: $0.ntValue,
+                    filteredEtfCount: $0.numEtfs,
+                    filteredAmount: $0.ntAmount
+                )
+            }
+        }
+
+        var byInd: [String: (val: Double, cnt: Int, amt: Double)] = [:]
+        for etf in snapshot.etfBriefs {
+            let amt = etf.ntAmount(for: selectedInstitution)
+            guard amt > 0 else { continue }
+            let val = etf.ntValue(for: selectedInstitution)
+            let curr = byInd[etf.industry] ?? (0, 0, 0)
+            byInd[etf.industry] = (curr.val + val, curr.cnt + 1, curr.amt + amt)
+        }
+
+        return snapshot.industries.compactMap { ind in
+            guard let agg = byInd[ind.industry] else { return nil }
+            return FilteredIndustryRow(
+                item: ind,
+                filteredValue: agg.val,
+                filteredEtfCount: agg.cnt,
+                filteredAmount: agg.amt
+            )
+        }
+        .sorted { $0.filteredValue > $1.filteredValue }
+    }
+
+    public func etfs(inIndustry industry: String) -> [ETFBrief] {
+        snapshot.etfBriefs
+            .filter { $0.industry == industry }
+            .filter { selectedInstitution == .all || $0.ntAmount(for: selectedInstitution) > 0 }
+            .sorted { $0.ntValue(for: selectedInstitution) > $1.ntValue(for: selectedInstitution) }
+    }
+
+    public func etf(code: String) -> ETFBrief? {
+        snapshot.etfBriefs.first { $0.code == code }
+    }
+
+    public func industryItem(named name: String) -> IndustryItem? {
+        snapshot.industries.first { $0.industry == name }
+    }
+
+    // MARK: - On-Demand Loaders (Series, Holders, Trends, Runs)
+
+    public func loadETFDailySeries(code: String, range: ChartRange) async -> [ETFDailyPoint] {
+        let tradeDate = snapshot.meta?.tradeDate ?? "2026-11-26"
+        let since = CNFormatter.sinceDateString(for: range, from: tradeDate)
+
+        if let cached = etfSeriesCache[code], range != .all || cached.count > 100 {
+            let filtered = filterSeries(cached, since: since)
+            if !filtered.isEmpty { return filtered }
+        }
+
+        let cacheKey = "etf_series_\(code)"
+        if SupabaseConfig.current().isConfigured {
+            do {
+                let pts = try await client.fetchETFDailySeries(code: code, since: since)
+                if range == .all || etfSeriesCache[code] == nil {
+                    etfSeriesCache[code] = pts
+                }
+                if range == .all {
+                    try? await cache.save(pts, key: cacheKey)
+                    cacheBytes = await cache.totalCacheBytes()
+                }
+                if !pts.isEmpty { return pts }
+            } catch {
+                // fallback to disk cache / sparkline below
+            }
+        }
+
+        if let disk = await cache.load([ETFDailyPoint].self, key: cacheKey) {
+            etfSeriesCache[code] = disk
+            return filterSeries(disk, since: since)
+        }
+
+        // Offline / seed fallback using 10-day sparkline
+        if let brief = etf(code: code) {
+            return syntheticPoints(code: code, sparkline: brief.sparkline10d, close: brief.close, endTradeDate: tradeDate)
+        }
+        return []
+    }
+
+    public func loadETFHolders(code: String) async -> [AllHolder] {
+        if let cached = etfHoldersCache[code] {
+            return cached.allHoldersJson
+        }
+        let cacheKey = "etf_holders_\(code)"
+        if SupabaseConfig.current().isConfigured {
+            do {
+                let detail = try await client.fetchETFHolders(code: code)
+                etfHoldersCache[code] = detail
+                try? await cache.save(detail, key: cacheKey)
+                return detail.allHoldersJson
+            } catch {
+                // fallback to disk or brief
+            }
+        }
+        if let disk = await cache.load(ETFHoldersDetail.self, key: cacheKey) {
+            etfHoldersCache[code] = disk
+            return disk.allHoldersJson
+        }
+        if let brief = etf(code: code) {
+            return brief.ntHoldersJson.enumerated().map { idx, h in
+                AllHolder(rank: idx + 1, name: h.name, amount: h.amount, ratio: h.ratio, isNt: true)
+            }
+        }
+        return []
+    }
+
+    public func loadIndustryDailyTrends(industry: String, range: ChartRange = .oneYear) async -> [IndustryDailyPoint] {
+        let tradeDate = snapshot.meta?.tradeDate ?? "2026-11-26"
+        let since = CNFormatter.sinceDateString(for: range, from: tradeDate)
+
+        if let cached = industryTrendCache[industry], !cached.isEmpty {
+            return filterIndustrySeries(cached, since: since)
+        }
+
+        let cacheKey = "ind_trend_\(industry)"
+        if SupabaseConfig.current().isConfigured {
+            do {
+                let pts = try await client.fetchIndustryDailyTrends(industry: industry, since: nil)
+                industryTrendCache[industry] = pts
+                try? await cache.save(pts, key: cacheKey)
+                return filterIndustrySeries(pts, since: since)
+            } catch {
+                // fallback
+            }
+        }
+
+        if let disk = await cache.load([IndustryDailyPoint].self, key: cacheKey) {
+            industryTrendCache[industry] = disk
+            return filterIndustrySeries(disk, since: since)
+        }
+
+        if let item = industryItem(named: industry) {
+            return syntheticIndustryPoints(item: item, endTradeDate: tradeDate)
+        }
+        return []
+    }
+
+    public func loadIndustryHolderPeriods(industries: [String]) async -> [IndustryHolderPeriod] {
+        let cacheKey = "v_industry_holder_periods"
+        if holderPeriodsCache.isEmpty {
+            if SupabaseConfig.current().isConfigured {
+                if let fetched = try? await client.fetchIndustryHolderPeriods(industry: nil), !fetched.isEmpty {
+                    holderPeriodsCache = fetched
+                    try? await cache.save(fetched, key: cacheKey)
+                }
+            }
+            if holderPeriodsCache.isEmpty,
+               let disk = await cache.load([IndustryHolderPeriod].self, key: cacheKey) {
+                holderPeriodsCache = disk
+            }
+        }
+        let targetSet = Set(industries)
+        return holderPeriodsCache.filter { targetSet.contains($0.industry) }
+    }
+
+    public func loadCollectorRuns() async -> [CollectorRun] {
+        if let cached = collectorRunsCache, !cached.isEmpty {
+            return cached
+        }
+        if SupabaseConfig.current().isConfigured,
+           let runs = try? await client.fetchCollectorRuns(limit: 50), !runs.isEmpty {
+            collectorRunsCache = runs
+            return runs
+        }
+        return snapshot.recentRuns16
+    }
+
+    // MARK: - Private Helpers
+
+    private func filterSeries(_ pts: [ETFDailyPoint], since: String?) -> [ETFDailyPoint] {
+        guard let since else { return pts }
+        return pts.filter { $0.tradeDate >= since }
+    }
+
+    private func filterIndustrySeries(_ pts: [IndustryDailyPoint], since: String?) -> [IndustryDailyPoint] {
+        guard let since else { return pts }
+        return pts.filter { $0.tradeDate >= since }
+    }
+
+    private func syntheticPoints(code: String, sparkline: [Double], close: Double?, endTradeDate: String) -> [ETFDailyPoint] {
+        let dates = trailingDateStrings(count: sparkline.count, endDate: endTradeDate)
+        return zip(dates, sparkline).map { d, sh in
+            ETFDailyPoint(code: code, tradeDate: d, closePrice: close, totalShare: sh)
+        }
+    }
+
+    private func syntheticIndustryPoints(item: IndustryItem, endTradeDate: String) -> [IndustryDailyPoint] {
+        let dates = trailingDateStrings(count: item.sparkline10d.count, endDate: endTradeDate)
+        return zip(dates, item.sparkline10d).map { d, sh in
+            IndustryDailyPoint(
+                industry: item.industry,
+                tradeDate: d,
+                totalShare: sh,
+                numEtfs: item.numEtfs,
+                dailyMembers: item.dailyMembers
+            )
+        }
+    }
+
+    private func trailingDateStrings(count: Int, endDate: String) -> [String] {
+        guard count > 0 else { return [] }
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        let anchor = df.date(from: String(endDate.prefix(10))) ?? Date()
+        return (0..<count).reversed().compactMap { offset in
+            Calendar(identifier: .gregorian).date(byAdding: .day, value: -offset, to: anchor).map { df.string(from: $0) }
+        }
+    }
+}

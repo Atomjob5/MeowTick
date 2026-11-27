@@ -1,0 +1,248 @@
+# -*- coding: utf-8 -*-
+"""
+Supabase PostgREST 同步客户端（纯 requests，零第三方 SDK）。
+
+写入全部走 SUPABASE_SERVICE_ROLE_KEY，绕过 RLS 并以 500 行为批执行幂等 UPSERT。
+"""
+import time
+import logging
+from urllib.parse import quote
+
+import requests
+
+import config as C
+
+log = logging.getLogger("supabase_sync")
+
+
+class SupabaseError(RuntimeError):
+    """Supabase PostgREST 请求失败。"""
+
+
+class SupabaseStore:
+    def __init__(self, url=None, service_role_key=None, dry_run=False, session=None):
+        self.url = (url if url is not None else C.SUPABASE_URL).strip().rstrip("/")
+        self.key = (service_role_key if service_role_key is not None else C.SUPABASE_SERVICE_ROLE_KEY).strip()
+        self.dry_run = dry_run
+        self.session = session or requests.Session()
+        if not self.dry_run and (not self.url or not self.key):
+            raise ValueError("缺少 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY 环境变量")
+
+    def _headers(self, prefer=None, extra=None):
+        h = {
+            "apikey": self.key,
+            "Authorization": f"Bearer {self.key}",
+            "Content-Type": "application/json",
+        }
+        if prefer:
+            h["Prefer"] = prefer
+        if extra:
+            h.update(extra)
+        return h
+
+    def _rest_url(self, table):
+        return f"{self.url}/rest/v1/{table}"
+
+    def _request_with_retry(self, method, url, **kwargs):
+        last_err = None
+        for attempt in range(1, C.MAX_RETRIES + 2):
+            try:
+                resp = self.session.request(method, url, timeout=C.SUPABASE_TIMEOUT, **kwargs)
+                if 200 <= resp.status_code < 300:
+                    return resp
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt <= C.MAX_RETRIES:
+                    last_err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                    time.sleep(1.2 * attempt)
+                    continue
+                raise SupabaseError(f"{method} {url} -> HTTP {resp.status_code}: {resp.text[:400]}")
+            except requests.RequestException as exc:
+                last_err = exc
+                if attempt <= C.MAX_RETRIES:
+                    time.sleep(1.2 * attempt)
+                    continue
+                raise SupabaseError(f"{method} {url} 网络失败: {exc}") from exc
+        raise SupabaseError(f"{method} {url} 重试耗尽: {last_err}")
+
+    def _select_all(self, table, params=None, page_size=1000, single_page=False):
+        if self.dry_run:
+            return []
+        rows = []
+        offset = 0
+        base_params = dict(params or {})
+        while True:
+            p = dict(base_params)
+            p["limit"] = str(page_size)
+            p["offset"] = str(offset)
+            resp = self._request_with_retry(
+                "GET",
+                self._rest_url(table),
+                params=p,
+                headers=self._headers(),
+            )
+            batch = resp.json() if resp.text.strip() else []
+            rows.extend(batch)
+            if single_page or len(batch) < page_size:
+                break
+            offset += page_size
+        return rows
+
+    # ------------------------------------------------------------------
+    # 读取方法
+    # ------------------------------------------------------------------
+    def get_meta(self):
+        if self.dry_run:
+            return {}
+        rows = self._select_all("radar_meta", {"id": "eq.1"}, page_size=1, single_page=True)
+        return rows[0] if rows else {}
+
+    def get_etfs(self):
+        if self.dry_run:
+            return []
+        return self._select_all("etfs", {"select": "*"})
+
+    def get_industry_id_map(self):
+        if self.dry_run:
+            return {}
+        rows = self._select_all("industries", {"select": "industry,id"})
+        return {r["industry"]: r["id"] for r in rows if r.get("industry") is not None}
+
+    def get_existing_share_dates_by_code(self):
+        """返回 {code: set(trade_date)}，用于上/深交所份额增量补缺。"""
+        if self.dry_run:
+            return {}
+        rows = self._select_all(
+            "etf_daily_series",
+            {"select": "code,trade_date", "total_share": "not.is.null", "order": "trade_date.asc"},
+            page_size=1000,
+        )
+        by_code = {}
+        for r in rows:
+            c = r.get("code")
+            d = r.get("trade_date")
+            if c and d:
+                by_code.setdefault(c, set()).add(str(d)[:10])
+        return by_code
+
+    def get_series_for_codes(self, codes, since_date=None):
+        """返回 (price_map, share_map)，每个为 {code: {date: float}}。"""
+        price_map = {c: {} for c in codes}
+        share_map = {c: {} for c in codes}
+        if self.dry_run or not codes:
+            return price_map, share_map
+        params = {"select": "code,trade_date,close_price,total_share", "order": "trade_date.asc"}
+        if since_date:
+            params["trade_date"] = f"gte.{since_date}"
+        rows = self._select_all("etf_daily_series", params, page_size=1000)
+        code_set = set(codes)
+        for r in rows:
+            c = r.get("code")
+            if c not in code_set:
+                continue
+            d = str(r.get("trade_date", ""))[:10]
+            if not d:
+                continue
+            if r.get("close_price") is not None:
+                price_map[c][d] = float(r["close_price"])
+            if r.get("total_share") is not None:
+                share_map[c][d] = float(r["total_share"])
+        return price_map, share_map
+
+    def get_holder_periods(self):
+        """返回从 etf_holder_periods 读出的全量历史报告期记录列表。"""
+        if self.dry_run:
+            return []
+        return self._select_all("etf_holder_periods", {"select": "*", "order": "report_date.asc"})
+
+    def succeeded_today(self, today_prefix):
+        """今天（北京时间 YYYY-MM-DD）是否已有 status='ok' 的运行记录。"""
+        if self.dry_run:
+            return False
+        rows = self._select_all(
+            "collector_runs",
+            {
+                "select": "id,run_at_cn,status",
+                "run_at_cn": f"like.{today_prefix}*",
+                "status": "eq.ok",
+            },
+            page_size=1,
+            single_page=True,
+        )
+        return len(rows) > 0
+
+    # ------------------------------------------------------------------
+    # 写入方法（分批幂等 UPSERT）
+    # ------------------------------------------------------------------
+    def upsert_rows(self, table, rows, on_conflict, batch_size=None):
+        if not rows:
+            return 0
+        bs = batch_size or C.SUPABASE_BATCH_SIZE
+        if self.dry_run:
+            log.info("[dry-run] upsert %s: %d 行 (on_conflict=%s)", table, len(rows), on_conflict)
+            return len(rows)
+
+        total = 0
+        headers = self._headers(prefer="resolution=merge-duplicates,return=minimal")
+        params = {"on_conflict": on_conflict}
+        for i in range(0, len(rows), bs):
+            chunk = rows[i : i + bs]
+            self._request_with_retry(
+                "POST",
+                self._rest_url(table),
+                params=params,
+                headers=headers,
+                json=chunk,
+            )
+            total += len(chunk)
+        log.info("Supabase UPSERT %s: %d 行", table, total)
+        return total
+
+    def delete_not_in(self, table, column, keep_values):
+        if not keep_values:
+            return
+        if self.dry_run:
+            log.info("[dry-run] prune %s where %s not in (%d items)", table, column, len(keep_values))
+            return
+        existing = self._select_all(table, {"select": column})
+        keep_set = set(keep_values)
+        stale = [r[column] for r in existing if r.get(column) not in keep_set]
+        for val in stale:
+            self._request_with_retry(
+                "DELETE",
+                self._rest_url(table),
+                params={column: f"eq.{val}"},
+                headers=self._headers(prefer="return=minimal"),
+            )
+        if stale:
+            log.info("清理过期行 %s.%s: %d 行", table, column, len(stale))
+
+    def sync_full_snapshot(self, meta_row, industry_rows, etf_rows):
+        if meta_row:
+            self.upsert_rows("radar_meta", [meta_row], on_conflict="id")
+        if industry_rows:
+            self.upsert_rows("industries", industry_rows, on_conflict="industry")
+            self.delete_not_in("industries", "industry", [r["industry"] for r in industry_rows])
+        if etf_rows:
+            self.upsert_rows("etfs", etf_rows, on_conflict="code")
+            self.delete_not_in("etfs", "code", [r["code"] for r in etf_rows])
+
+    def upsert_daily_series(self, rows):
+        return self.upsert_rows("etf_daily_series", rows, on_conflict="code,trade_date")
+
+    def upsert_industry_trends(self, rows):
+        return self.upsert_rows("industry_daily_trends", rows, on_conflict="industry,trade_date")
+
+    def upsert_holder_periods(self, rows):
+        return self.upsert_rows("etf_holder_periods", rows, on_conflict="code,report_date")
+
+    def insert_collector_run(self, run_row):
+        if self.dry_run:
+            log.info("[dry-run] insert collector_runs: status=%s trade_date=%s", run_row.get("status"), run_row.get("trade_date"))
+            return 1
+        self._request_with_retry(
+            "POST",
+            self._rest_url("collector_runs"),
+            headers=self._headers(prefer="return=minimal"),
+            json=[run_row],
+        )
+        log.info("Supabase 写入 collector_runs: status=%s, trade_date=%s", run_row.get("status"), run_row.get("trade_date"))
+        return 1

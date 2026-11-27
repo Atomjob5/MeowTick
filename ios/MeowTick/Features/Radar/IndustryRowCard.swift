@@ -1,0 +1,82 @@
+import SwiftUI
+
+struct IndustryRowCard: View {
+    @Environment(AppPreferences.self) private var prefs
+    @Environment(\.colorScheme) private var scheme
+
+    let row: FilteredIndustryRow
+    let isFiltered: Bool
+
+    var body: some View {
+        let item = row.item
+        let deltaVal = item.deltaShare1d ?? 0
+        let deltaColor = MeowTheme.flowColor(
+            value: deltaVal,
+            redUpGreenDown: prefs.redUpGreenDown,
+            scheme: scheme
+        )
+        let progress = min(max(item.ntRatio / 100.0, 0.04), 1.0)
+
+        HStack(spacing: 12) {
+            IndustryIconBadge(industry: item.industry, size: 38)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(item.industry)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(MeowTheme.ink1(scheme))
+                        .lineLimit(1)
+                    Text("\(row.filteredEtfCount) 只")
+                        .meowNumeric(11.5, weight: .medium)
+                        .foregroundStyle(MeowTheme.ink3(scheme))
+                }
+
+                HStack(spacing: 7) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(MeowTheme.bgSurfaceSoft(scheme))
+                            Capsule()
+                                .fill(MeowTheme.sage(scheme))
+                                .frame(width: max(4, geo.size.width * progress))
+                        }
+                    }
+                    .frame(width: 68, height: 4)
+
+                    Text("占比 \(CNFormatter.formatPercent(item.ntRatio, decimals: 1))")
+                        .meowNumeric(11, weight: .medium)
+                        .foregroundStyle(MeowTheme.ink2(scheme))
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(CNFormatter.formatYuan(row.filteredValue))
+                    .meowNumeric(15.5, weight: .bold)
+                    .foregroundStyle(MeowTheme.ink1(scheme))
+
+                HStack(spacing: 5) {
+                    if !isFiltered, let d1 = item.deltaShare1d {
+                        Text(CNFormatter.formatShares(d1, signed: true))
+                            .meowNumeric(12, weight: .semibold)
+                            .foregroundStyle(deltaColor)
+                    } else {
+                        Text(CNFormatter.formatShares(row.filteredAmount))
+                            .meowNumeric(12, weight: .medium)
+                            .foregroundStyle(MeowTheme.ink2(scheme))
+                    }
+
+                    if item.isAnomaly {
+                        TagPill("异动", kind: .anomaly)
+                    } else if item.newEntries > 0 {
+                        TagPill("新进", kind: .newEntry)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .airyCard(cornerRadius: 20)
+    }
+}

@@ -1,0 +1,27 @@
+# Strictly keep etf-radar read-only reference and local agent skills untracked at root
+etf-radar/
+.agents/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+logs/
+*.log
+
+# Apple / Xcode / SwiftPM
+*.xcodeproj/
+*.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+xcuserdata/
+DerivedData/
+.build/
+.swiftpm/
+
+# Secrets & OS
+.env
+.env.*
+.DS_Store
