@@ -26,3 +26,8 @@ def test_seed_from_reference_matches_upstream_totals():
     assert all(len(e["sparkline_10d"]) >= 1 for e in snap["etf_briefs"])
     assert len(bundle["daily_series_rows"]) > 50000
     assert len(bundle["holder_rows"]) > 100
+    assert len(bundle["trend_rows"]) == 34229
+    assert all(r["total_share"] is not None for r in bundle["trend_rows"])
+
+    # Dry-run push smoke check
+    SEED.push_to_supabase(bundle, batch_size=2000, workers=6, dry_run=True)

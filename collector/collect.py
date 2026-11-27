@@ -740,17 +740,29 @@ def _merge_series_dicts(etfs, old_prices, old_shares, new_prices, new_shares, tr
     return price_series, share_hist
 
 
-def _series_upsert_rows(etfs, new_prices, new_shares, trade_date):
-    merged = {}
+def _series_upsert_rows(etfs, new_prices, new_shares, trade_date, merged_prices=None, merged_shares=None):
+    """生成 PostgREST 批量 UPSERT 行；每行严格固定 4 个键（避免 PGRST102）并保留已有份额/收盘价。"""
+    p_src = merged_prices if merged_prices is not None else new_prices
+    s_src = merged_shares if merged_shares is not None else new_shares
+
+    rows = []
     for r in etfs:
         code = r["code"]
-        for d, v in new_prices.get(code, []):
-            if d <= trade_date:
-                merged.setdefault((code, d), {"code": code, "trade_date": d})["close_price"] = v
-        for d, v in new_shares.get(code, []):
-            if d <= trade_date:
-                merged.setdefault((code, d), {"code": code, "trade_date": d})["total_share"] = v
-    return list(merged.values())
+        pm = {d: v for d, v in p_src.get(code, []) if d <= trade_date}
+        sm = {d: v for d, v in s_src.get(code, []) if d <= trade_date}
+        touched_dates = {
+            d for d, _ in new_prices.get(code, []) if d <= trade_date
+        } | {
+            d for d, _ in new_shares.get(code, []) if d <= trade_date
+        }
+        for d in sorted(touched_dates):
+            rows.append({
+                "code": code,
+                "trade_date": d,
+                "close_price": pm.get(d),
+                "total_share": sm.get(d),
+            })
+    return rows
 
 
 def _trends_upsert_rows(industry_ts, only_since_date=None):
@@ -758,6 +770,8 @@ def _trends_upsert_rows(industry_ts, only_since_date=None):
     rows = []
     for ind, info in industry_ts.get("industries", {}).items():
         for d, val in zip(dates, info["total_share"]):
+            if val is None:
+                continue
             if only_since_date and d < only_since_date:
                 continue
             rows.append({
@@ -812,7 +826,10 @@ def run_init(start_date=None, no_holder_history=False, dry_run=False):
     else:
         all_periods = old_meta.get("holder_periods") or []
 
-    daily_rows = _series_upsert_rows(etfs, new_prices, new_shares, trade_date)
+    daily_rows = _series_upsert_rows(
+        etfs, new_prices, new_shares, trade_date,
+        merged_prices=price_series, merged_shares=share_hist,
+    )
     store.upsert_daily_series(daily_rows)
 
     industry_ts = build_industry_timeseries(etfs, share_hist)
@@ -917,16 +934,19 @@ def run_daily(no_report_check=False, dry_run=False):
     td_obj = datetime.strptime(trade_date, "%Y-%m-%d").date()
     beg = (td_obj - timedelta(days=60)).strftime("%Y%m%d")
     recent_start = (td_obj - timedelta(days=25)).strftime("%Y-%m-%d")
-    lookback_60d = (td_obj - timedelta(days=60)).strftime("%Y-%m-%d")
+    lookback_75d = (td_obj - timedelta(days=75)).strftime("%Y-%m-%d")
 
-    old_prices, old_shares = store.get_series_for_codes(old_codes, since_date=lookback_60d)
+    old_prices, old_shares = store.get_series_for_codes(old_codes, since_date=lookback_75d)
     existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
 
     new_prices = collect_prices(etfs, beg=beg, cap_date=trade_date)
     new_shares = backfill_share_history(etfs, trade_date, recent_start, existing_by_code=existing_by_code)
 
     price_series, share_hist = _merge_series_dicts(etfs, old_prices, old_shares, new_prices, new_shares, trade_date)
-    daily_rows = _series_upsert_rows(etfs, new_prices, new_shares, trade_date)
+    daily_rows = _series_upsert_rows(
+        etfs, new_prices, new_shares, trade_date,
+        merged_prices=price_series, merged_shares=share_hist,
+    )
     store.upsert_daily_series(daily_rows)
 
     industry_ts = build_industry_timeseries(etfs, share_hist)

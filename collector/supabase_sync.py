@@ -2,13 +2,15 @@
 """
 Supabase PostgREST 同步客户端（纯 requests，零第三方 SDK）。
 
-写入全部走 SUPABASE_SERVICE_ROLE_KEY，绕过 RLS 并以 500 行为批执行幂等 UPSERT。
+写入全部走 SUPABASE_SERVICE_ROLE_KEY，绕过 RLS 并支持每线程独立 TLS 会话与分批并发幂等 UPSERT。
 """
 import time
 import logging
-from urllib.parse import quote
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
+from requests.adapters import HTTPAdapter
 
 import config as C
 
@@ -24,9 +26,33 @@ class SupabaseStore:
         self.url = (url if url is not None else C.SUPABASE_URL).strip().rstrip("/")
         self.key = (service_role_key if service_role_key is not None else C.SUPABASE_SERVICE_ROLE_KEY).strip()
         self.dry_run = dry_run
-        self.session = session or requests.Session()
+        self._custom_session = session
+        self._local = threading.local()
         if not self.dry_run and (not self.url or not self.key):
             raise ValueError("缺少 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY 环境变量")
+
+    def _get_session(self):
+        if self._custom_session is not None:
+            return self._custom_session
+        sess = getattr(self._local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+            self._local.session = sess
+        return sess
+
+    def _reset_thread_session(self):
+        if self._custom_session is not None:
+            return
+        sess = getattr(self._local, "session", None)
+        if sess is not None:
+            try:
+                sess.close()
+            except Exception:  # noqa
+                pass
+            self._local.session = None
 
     def _headers(self, prefer=None, extra=None):
         h = {
@@ -44,21 +70,24 @@ class SupabaseStore:
         return f"{self.url}/rest/v1/{table}"
 
     def _request_with_retry(self, method, url, **kwargs):
+        max_retries = max(C.MAX_RETRIES, 5)
         last_err = None
-        for attempt in range(1, C.MAX_RETRIES + 2):
+        for attempt in range(1, max_retries + 2):
+            sess = self._get_session()
             try:
-                resp = self.session.request(method, url, timeout=C.SUPABASE_TIMEOUT, **kwargs)
+                resp = sess.request(method, url, timeout=C.SUPABASE_TIMEOUT, **kwargs)
                 if 200 <= resp.status_code < 300:
                     return resp
-                if resp.status_code in (429, 500, 502, 503, 504) and attempt <= C.MAX_RETRIES:
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt <= max_retries:
                     last_err = f"HTTP {resp.status_code}: {resp.text[:200]}"
-                    time.sleep(1.2 * attempt)
+                    time.sleep(min(6.0, 1.2 * attempt))
                     continue
                 raise SupabaseError(f"{method} {url} -> HTTP {resp.status_code}: {resp.text[:400]}")
             except requests.RequestException as exc:
                 last_err = exc
-                if attempt <= C.MAX_RETRIES:
-                    time.sleep(1.2 * attempt)
+                self._reset_thread_session()
+                if attempt <= max_retries:
+                    time.sleep(min(6.0, 1.2 * attempt))
                     continue
                 raise SupabaseError(f"{method} {url} 网络失败: {exc}") from exc
         raise SupabaseError(f"{method} {url} 重试耗尽: {last_err}")
@@ -153,6 +182,13 @@ class SupabaseStore:
             return []
         return self._select_all("etf_holder_periods", {"select": "*", "order": "report_date.asc"})
 
+    def has_collector_runs(self):
+        """collector_runs 表是否已有记录，用于种子导入幂等防重复。"""
+        if self.dry_run:
+            return False
+        rows = self._select_all("collector_runs", {"select": "id"}, page_size=1, single_page=True)
+        return len(rows) > 0
+
     def succeeded_today(self, today_prefix):
         """今天（北京时间 YYYY-MM-DD）是否已有 status='ok' 的运行记录。"""
         if self.dry_run:
@@ -170,31 +206,44 @@ class SupabaseStore:
         return len(rows) > 0
 
     # ------------------------------------------------------------------
-    # 写入方法（分批幂等 UPSERT）
+    # 写入方法（分批 / 并发幂等 UPSERT）
     # ------------------------------------------------------------------
-    def upsert_rows(self, table, rows, on_conflict, batch_size=None):
+    def upsert_rows(self, table, rows, on_conflict, batch_size=None, workers=1, progress_cb=None):
         if not rows:
             return 0
         bs = batch_size or C.SUPABASE_BATCH_SIZE
+        total_rows = len(rows)
         if self.dry_run:
-            log.info("[dry-run] upsert %s: %d 行 (on_conflict=%s)", table, len(rows), on_conflict)
-            return len(rows)
+            log.info("[dry-run] upsert %s: %d 行 (on_conflict=%s)", table, total_rows, on_conflict)
+            if progress_cb:
+                progress_cb(total_rows, total_rows)
+            return total_rows
 
-        total = 0
         headers = self._headers(prefer="resolution=merge-duplicates,return=minimal")
         params = {"on_conflict": on_conflict}
-        for i in range(0, len(rows), bs):
-            chunk = rows[i : i + bs]
-            self._request_with_retry(
-                "POST",
-                self._rest_url(table),
-                params=params,
-                headers=headers,
-                json=chunk,
-            )
-            total += len(chunk)
-        log.info("Supabase UPSERT %s: %d 行", table, total)
-        return total
+        url = self._rest_url(table)
+        chunks = [rows[i : i + bs] for i in range(0, total_rows, bs)]
+
+        def _send(chunk):
+            self._request_with_retry("POST", url, params=params, headers=headers, json=chunk)
+            return len(chunk)
+
+        done_rows = 0
+        if workers > 1 and len(chunks) > 1:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(_send, ch) for ch in chunks]
+                for fut in as_completed(futs):
+                    done_rows += fut.result()
+                    if progress_cb:
+                        progress_cb(done_rows, total_rows)
+        else:
+            for ch in chunks:
+                done_rows += _send(ch)
+                if progress_cb:
+                    progress_cb(done_rows, total_rows)
+
+        log.info("Supabase UPSERT %s: %d 行", table, done_rows)
+        return done_rows
 
     def delete_not_in(self, table, column, keep_values):
         if not keep_values:
@@ -225,24 +274,50 @@ class SupabaseStore:
             self.upsert_rows("etfs", etf_rows, on_conflict="code")
             self.delete_not_in("etfs", "code", [r["code"] for r in etf_rows])
 
-    def upsert_daily_series(self, rows):
-        return self.upsert_rows("etf_daily_series", rows, on_conflict="code,trade_date")
+    def upsert_daily_series(self, rows, batch_size=None, workers=1, progress_cb=None):
+        return self.upsert_rows(
+            "etf_daily_series",
+            rows,
+            on_conflict="code,trade_date",
+            batch_size=batch_size,
+            workers=workers,
+            progress_cb=progress_cb,
+        )
 
-    def upsert_industry_trends(self, rows):
-        return self.upsert_rows("industry_daily_trends", rows, on_conflict="industry,trade_date")
+    def upsert_industry_trends(self, rows, batch_size=None, workers=1, progress_cb=None):
+        return self.upsert_rows(
+            "industry_daily_trends",
+            rows,
+            on_conflict="industry,trade_date",
+            batch_size=batch_size,
+            workers=workers,
+            progress_cb=progress_cb,
+        )
 
-    def upsert_holder_periods(self, rows):
-        return self.upsert_rows("etf_holder_periods", rows, on_conflict="code,report_date")
+    def upsert_holder_periods(self, rows, batch_size=None, workers=1, progress_cb=None):
+        return self.upsert_rows(
+            "etf_holder_periods",
+            rows,
+            on_conflict="code,report_date",
+            batch_size=batch_size,
+            workers=workers,
+            progress_cb=progress_cb,
+        )
 
     def insert_collector_run(self, run_row):
+        return self.insert_collector_runs([run_row])
+
+    def insert_collector_runs(self, run_rows):
+        if not run_rows:
+            return 0
         if self.dry_run:
-            log.info("[dry-run] insert collector_runs: status=%s trade_date=%s", run_row.get("status"), run_row.get("trade_date"))
-            return 1
+            log.info("[dry-run] insert collector_runs: %d 行", len(run_rows))
+            return len(run_rows)
         self._request_with_retry(
             "POST",
             self._rest_url("collector_runs"),
             headers=self._headers(prefer="return=minimal"),
-            json=[run_row],
+            json=run_rows,
         )
-        log.info("Supabase 写入 collector_runs: status=%s, trade_date=%s", run_row.get("status"), run_row.get("trade_date"))
-        return 1
+        log.info("Supabase 写入 collector_runs: %d 行", len(run_rows))
+        return len(run_rows)

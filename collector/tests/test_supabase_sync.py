@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
 import os
 import sys
+import threading
+
+import requests
 
 COLLECTOR_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, COLLECTOR_DIR)
 
+import collect
 from supabase_sync import SupabaseStore
 
 
@@ -22,11 +26,15 @@ class _FakeSession:
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
+        self._lock = threading.Lock()
 
     def request(self, method, url, **kwargs):
-        self.calls.append((method, url, kwargs))
-        resp = self.responses.pop(0)
-        return resp
+        with self._lock:
+            self.calls.append((method, url, kwargs))
+            item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 def test_upsert_batches_and_retries_on_503():
@@ -49,6 +57,63 @@ def test_upsert_batches_and_retries_on_503():
     assert len(kw["json"]) == 500
 
 
+def test_retry_recovers_from_ssl_error():
+    fake_sess = _FakeSession([
+        requests.exceptions.SSLError("EOF occurred in violation of protocol"),
+        _FakeResp(201, text=""),
+    ])
+    store = SupabaseStore(url="https://demo.supabase.co", service_role_key="secret", session=fake_sess)
+    count = store.upsert_rows("etf_daily_series", [{"code": "510300", "trade_date": "2026-11-26"}], on_conflict="code,trade_date")
+    assert count == 1
+    assert len(fake_sess.calls) == 2
+
+
+def test_concurrent_upsert_and_batch_collector_runs():
+    fake_sess = _FakeSession([
+        _FakeResp(201, text=""),
+        _FakeResp(201, text=""),
+        _FakeResp(201, text=""),
+        _FakeResp(200, payload=[], text="[]"),
+        _FakeResp(201, text=""),
+    ])
+    store = SupabaseStore(url="https://demo.supabase.co", service_role_key="secret", session=fake_sess)
+    rows = [{"code": f"{i:06d}", "trade_date": "2026-11-26"} for i in range(1200)]
+    progress = []
+    count = store.upsert_rows(
+        "etf_daily_series",
+        rows,
+        on_conflict="code,trade_date",
+        batch_size=500,
+        workers=4,
+        progress_cb=lambda done, total: progress.append((done, total)),
+    )
+    assert count == 1200
+    assert progress[-1] == (1200, 1200)
+    assert store.has_collector_runs() is False
+    inserted = store.insert_collector_runs([{"run_at_cn": "2026-11-27 21:00:14", "mode": "daily", "status": "ok"}])
+    assert inserted == 1
+
+
+def test_series_upsert_rows_uniform_keys_and_preserves_existing_share():
+    etfs = [{"code": "510300"}]
+    # 价格有 10-15（仅价格窗口）与 11-26，份额有 11-26（已合并历史保留了 10-15 原份额）
+    new_prices = {"510300": [["2026-10-15", 3.90], ["2026-11-26", 3.959]]}
+    new_shares = {"510300": [["2026-11-26", 5.61e10]]}
+    merged_prices = {"510300": [["2026-10-15", 3.90], ["2026-11-26", 3.959]]}
+    merged_shares = {"510300": [["2026-10-15", 5.20e10], ["2026-11-26", 5.61e10]]}
+
+    rows = collect._series_upsert_rows(
+        etfs, new_prices, new_shares, "2026-11-26",
+        merged_prices=merged_prices, merged_shares=merged_shares,
+    )
+    assert len(rows) == 2
+    assert set(rows[0].keys()) == {"code", "trade_date", "close_price", "total_share"}
+    assert set(rows[1].keys()) == {"code", "trade_date", "close_price", "total_share"}
+    assert rows[0]["total_share"] == 5.20e10  # 不被覆盖成 None
+    assert rows[1]["close_price"] == 3.959
+    assert rows[1]["total_share"] == 5.61e10
+
+
 def test_succeeded_today_and_dry_run():
     fake_sess = _FakeSession([
         _FakeResp(200, payload=[{"id": 1, "run_at_cn": "2026-11-27 17:47:45", "status": "ok"}], text="[...]"),
@@ -59,3 +124,4 @@ def test_succeeded_today_and_dry_run():
     dry = SupabaseStore(dry_run=True)
     assert dry.upsert_rows("etfs", [{"code": "510300"}], on_conflict="code") == 1
     assert dry.succeeded_today("2026-11-27") is False
+    assert dry.has_collector_runs() is False
