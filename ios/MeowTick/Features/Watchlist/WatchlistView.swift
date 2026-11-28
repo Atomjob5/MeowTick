@@ -46,7 +46,7 @@ struct WatchlistView: View {
             }
             .padding(.horizontal, 18)
             .padding(.top, 8)
-            .padding(.bottom, 96)
+            .padding(.bottom, 24)
         }
         .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
         .navigationBarHidden(true)

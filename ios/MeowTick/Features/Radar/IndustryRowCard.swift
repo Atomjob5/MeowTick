@@ -6,10 +6,35 @@ struct IndustryRowCard: View {
 
     let row: FilteredIndustryRow
     let isFiltered: Bool
+    var deltaMetric: IndustryDeltaMetric = .capitalFlow
 
     var body: some View {
         let item = row.item
-        let deltaVal = item.deltaShare1d ?? 0
+        let deltaVal: Double = {
+            switch deltaMetric {
+            case .capitalFlow:
+                return item.estNetFlow1d ?? item.deltaShare1d ?? 0
+            case .percent:
+                return RadarStore.effectiveDelta1dPct(for: item) ?? 0
+            }
+        }()
+        let deltaText: String? = {
+            switch deltaMetric {
+            case .capitalFlow:
+                if let flow = item.estNetFlow1d {
+                    return CNFormatter.formatYuan(flow, signed: true)
+                }
+                if let d1 = item.deltaShare1d {
+                    return CNFormatter.formatShares(d1, signed: true)
+                }
+                return nil
+            case .percent:
+                if let pct = RadarStore.effectiveDelta1dPct(for: item) {
+                    return CNFormatter.formatPercent(pct, signed: true, decimals: 2)
+                }
+                return nil
+            }
+        }()
         let deltaColor = MeowTheme.flowColor(
             value: deltaVal,
             redUpGreenDown: prefs.redUpGreenDown,
@@ -57,8 +82,8 @@ struct IndustryRowCard: View {
                     .foregroundStyle(MeowTheme.ink1(scheme))
 
                 HStack(spacing: 5) {
-                    if !isFiltered, let d1 = item.deltaShare1d {
-                        Text(CNFormatter.formatShares(d1, signed: true))
+                    if !isFiltered, let deltaText {
+                        Text(deltaText)
                             .meowNumeric(12, weight: .semibold)
                             .foregroundStyle(deltaColor)
                     } else {

@@ -26,6 +26,7 @@ struct CollectorLogsView: View {
         .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
         .navigationTitle("采集日志")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .task {
             runs = await store.loadCollectorRuns()
             isLoading = false

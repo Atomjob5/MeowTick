@@ -24,8 +24,8 @@ targets:
         excludes:
           - "**/*.md"
       - path: MeowTick
-    info:
-      path: MeowTick/Info.plist
+        excludes:
+          - "Info.plist"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.meowtick.app
@@ -47,8 +47,8 @@ targets:
         excludes:
           - "**/*.md"
       - path: MeowTickWidget
-    info:
-      path: MeowTickWidget/Info.plist
+        excludes:
+          - "Info.plist"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.meowtick.app.widget

@@ -10,8 +10,6 @@ struct SettingsView: View {
     @State private var showClearAlert = false
 
     var body: some View {
-        @Bindable var bindablePrefs = prefs
-
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Text("设置")
@@ -20,11 +18,11 @@ struct SettingsView: View {
 
                 syncHealthSection
                 dataServiceSection
-                appearanceSection(bindablePrefs)
+                appearanceSection
             }
             .padding(.horizontal, 18)
             .padding(.top, 8)
-            .padding(.bottom, 96)
+            .padding(.bottom, 24)
         }
         .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
         .navigationBarHidden(true)
@@ -54,15 +52,9 @@ struct SettingsView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("采集与同步")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(MeowTheme.ink1(scheme))
-                Spacer()
-                Text("Actions → Supabase")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(MeowTheme.ink2(scheme))
-            }
+            Text("采集与同步")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(MeowTheme.ink1(scheme))
 
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 12) {
@@ -110,8 +102,10 @@ struct SettingsView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(MeowTheme.ink3(scheme))
                     }
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 12)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(AiryPressButtonStyle())
             }
@@ -156,8 +150,10 @@ struct SettingsView: View {
                                 .foregroundStyle(dotColor)
                         }
                     }
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 13)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(AiryPressButtonStyle())
 
@@ -175,8 +171,10 @@ struct SettingsView: View {
                             .meowNumeric(13, weight: .medium)
                             .foregroundStyle(MeowTheme.ink2(scheme))
                     }
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 13)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(AiryPressButtonStyle())
             }
@@ -184,8 +182,10 @@ struct SettingsView: View {
         }
     }
 
-    private func appearanceSection(_ bindablePrefs: Bindable<AppPreferences>) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+    private var appearanceSection: some View {
+        @Bindable var bindablePrefs = prefs
+
+        return VStack(alignment: .leading, spacing: 9) {
             Text("外观与偏好")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(MeowTheme.ink1(scheme))
@@ -196,7 +196,7 @@ struct SettingsView: View {
                         .font(.system(size: 14.5))
                         .foregroundStyle(MeowTheme.ink1(scheme))
                     Spacer()
-                    Picker("外观主题", selection: bindablePrefs.appearanceMode) {
+                    Picker("外观主题", selection: $bindablePrefs.appearanceMode) {
                         ForEach(AppearanceMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
@@ -209,7 +209,7 @@ struct SettingsView: View {
 
                 Divider().overlay(MeowTheme.hairline(scheme)).padding(.horizontal, 15)
 
-                Toggle(isOn: bindablePrefs.redUpGreenDown) {
+                Toggle(isOn: $bindablePrefs.redUpGreenDown) {
                     Text("A 股红涨绿跌")
                         .font(.system(size: 14.5))
                         .foregroundStyle(MeowTheme.ink1(scheme))

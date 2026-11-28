@@ -22,7 +22,7 @@ struct ETFDetailView: View {
     @State private var metric: ETFChartMetric = .share
     @State private var seriesPoints: [ETFDailyPoint] = []
     @State private var holders: [AllHolder] = []
-    @State private var selectedDate: String?
+    @State private var selectedIndex: Int?
     @State private var starToggleCount = 0
 
     private var etf: ETFBrief? {
@@ -47,6 +47,7 @@ struct ETFDetailView: View {
         .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
         .navigationTitle(etf?.name ?? code)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
@@ -70,6 +71,7 @@ struct ETFDetailView: View {
             }
         }
         .task(id: range) {
+            selectedIndex = nil
             seriesPoints = await store.loadETFDailySeries(code: code, range: range)
         }
         .task {
@@ -153,51 +155,15 @@ struct ETFDetailView: View {
                 return (pt.tradeDate, px)
             }
         }
-        let selectedPoint = selectedDate.flatMap { sel in points.first { $0.date == sel } } ?? points.last
+        let activeIdx = selectedIndex.map { min(max($0, 0), max(0, points.count - 1)) }
+        let activePoint = activeIdx.flatMap { $0 < points.count ? points[$0] : nil }
         let lineColor = MeowTheme.sage(scheme)
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 0) {
-                ForEach(ChartRange.allCases) { r in
-                    let active = range == r
-                    Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            range = r
-                            selectedDate = nil
-                        }
-                    } label: {
-                        Text(r.title)
-                            .font(.system(size: 12, weight: active ? .semibold : .medium))
-                            .foregroundStyle(active ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(active ? MeowTheme.bgSurface(scheme) : Color.clear)
-                                    .shadow(color: active ? Color(hex: 0x1A2B24, opacity: 0.06) : .clear, radius: 4, y: 2)
-                            )
-                    }
-                    .buttonStyle(AiryPressButtonStyle())
-                }
-            }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 12).fill(MeowTheme.bgSurfaceSoft(scheme)))
-
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                if let sp = selectedPoint {
-                    let formattedVal = metric == .share
-                        ? String(format: "%.1f亿份", sp.value)
-                        : String(format: "¥%.3f", sp.value)
-                    Text("\(CNFormatter.shortDate(sp.date)) · \(formattedVal)")
-                        .meowNumeric(11, weight: .semibold)
-                        .foregroundStyle(scheme == .dark ? MeowTheme.ink1(scheme) : .white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(scheme == .dark ? MeowTheme.bgSurfaceSoft(scheme) : Color(hex: 0x1A2B24))
-                        )
-                }
+                Text(metric == .share ? "ETF 份额走势" : "ETF 收盘价走势")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(MeowTheme.ink2(scheme))
 
                 Spacer()
 
@@ -210,8 +176,8 @@ struct ETFDetailView: View {
                             Text(m.rawValue)
                                 .font(.system(size: 11.5, weight: active ? .semibold : .medium))
                                 .foregroundStyle(active ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
                                 .background(
                                     RoundedRectangle(cornerRadius: 8)
                                         .fill(active ? MeowTheme.sageBg(scheme) : Color.clear)
@@ -225,14 +191,16 @@ struct ETFDetailView: View {
                 Text("暂无曲线数据")
                     .font(.system(size: 12.5))
                     .foregroundStyle(MeowTheme.ink3(scheme))
-                    .frame(maxWidth: .infinity, minHeight: 154)
+                    .frame(maxWidth: .infinity, minHeight: 168)
             } else {
                 let minV = (points.map(\.value).min() ?? 0) * 0.96
                 let maxV = (points.map(\.value).max() ?? 1) * 1.03
+                let indexed = Array(points.enumerated())
+                let xTicks = ChartAxisHelper.alipayTicks(count: points.count)
 
-                Chart(points, id: \.date) { pt in
+                Chart(indexed, id: \.offset) { idx, pt in
                     AreaMark(
-                        x: .value("日期", pt.date),
+                        x: .value("序号", idx),
                         yStart: .value("基线", minV),
                         yEnd: .value("数值", pt.value)
                     )
@@ -246,33 +214,43 @@ struct ETFDetailView: View {
                     )
 
                     LineMark(
-                        x: .value("日期", pt.date),
+                        x: .value("序号", idx),
                         y: .value("数值", pt.value)
                     )
                     .interpolationMethod(.catmullRom)
                     .lineStyle(StrokeStyle(lineWidth: 2.1, lineCap: .round))
                     .foregroundStyle(lineColor)
 
-                    if let sp = selectedPoint, pt.date == sp.date {
-                        RuleMark(x: .value("游标", sp.date))
-                            .foregroundStyle(MeowTheme.ink3(scheme).opacity(0.5))
-                            .lineStyle(StrokeStyle(lineWidth: 0.9))
+                    if let activeIdx, let activePoint, idx == activeIdx {
+                        RuleMark(x: .value("游标X", activeIdx))
+                            .foregroundStyle(lineColor.opacity(0.65))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                        RuleMark(y: .value("游标Y", activePoint.value))
+                            .foregroundStyle(lineColor.opacity(0.65))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
                         PointMark(
-                            x: .value("日期", sp.date),
-                            y: .value("数值", sp.value)
+                            x: .value("序号", activeIdx),
+                            y: .value("数值", activePoint.value)
                         )
-                        .symbolSize(48)
+                        .symbolSize(56)
                         .foregroundStyle(lineColor)
                     }
                 }
+                .chartXScale(domain: 0...max(1, points.count - 1))
                 .chartYScale(domain: minV...max(maxV, minV + 0.05))
-                .chartXSelection(value: $selectedDate)
-                .sensoryFeedback(.selection, trigger: selectedDate)
+                .sensoryFeedback(.selection, trigger: activeIdx)
                 .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 3)) { value in
-                        AxisValueLabel {
-                            if let s = value.as(String.self) {
-                                Text(CNFormatter.shortDate(s))
+                    AxisMarks(values: xTicks) { value in
+                        if let idx = value.as(Int.self), idx >= 0, idx < points.count {
+                            let anchor: UnitPoint = {
+                                if idx == 0 { return .topLeading }
+                                if idx == points.count - 1 { return .topTrailing }
+                                return .top
+                            }()
+                            AxisValueLabel(anchor: anchor) {
+                                Text(ChartAxisHelper.axisDateLabel(points[idx].date))
                                     .meowNumeric(10, weight: .regular)
                                     .foregroundStyle(MeowTheme.ink3(scheme))
                             }
@@ -280,7 +258,7 @@ struct ETFDetailView: View {
                     }
                 }
                 .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6, dash: [3, 3]))
                             .foregroundStyle(MeowTheme.hairline(scheme))
                         AxisValueLabel {
@@ -292,8 +270,24 @@ struct ETFDetailView: View {
                         }
                     }
                 }
-                .frame(height: 158)
+                .chartOverlay { proxy in
+                    ChartCrosshairOverlay(
+                        proxy: proxy,
+                        selectedIndex: $selectedIndex,
+                        datesCount: points.count,
+                        activeIndex: activeIdx,
+                        activeDateText: activePoint.map { ChartAxisHelper.axisDateLabel($0.date) },
+                        activeYValue: activePoint?.value,
+                        activeYText: activePoint.map {
+                            metric == .share ? String(format: "%.1f亿", $0.value) : String(format: "%.3f", $0.value)
+                        },
+                        accentColor: lineColor
+                    )
+                }
+                .frame(height: 172)
             }
+
+            ChartRangeBar(selection: $range)
         }
         .padding(16)
         .airyCard(cornerRadius: 22)

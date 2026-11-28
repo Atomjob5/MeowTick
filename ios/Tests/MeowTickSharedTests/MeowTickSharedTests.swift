@@ -53,6 +53,10 @@ struct MeowTickSharedTests {
 
         let since1M = CNFormatter.sinceDateString(for: .oneMonth, from: "2026-11-26")
         #expect(since1M == "2026-10-26")
+        let since3Y = CNFormatter.sinceDateString(for: .threeYears, from: "2026-11-26")
+        #expect(since3Y == "2023-11-26")
+        let since5Y = CNFormatter.sinceDateString(for: .fiveYears, from: "2026-11-26")
+        #expect(since5Y == "2021-11-25")
         #expect(CNFormatter.sinceDateString(for: .all, from: "2026-11-26") == nil)
     }
 

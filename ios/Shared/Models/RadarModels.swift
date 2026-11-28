@@ -21,15 +21,19 @@ public enum ChartRange: String, CaseIterable, Identifiable, Sendable {
     case threeMonths = "3M"
     case sixMonths = "6M"
     case oneYear = "1Y"
+    case threeYears = "3Y"
+    case fiveYears = "5Y"
     case all = "ALL"
 
     public var id: String { rawValue }
     public var title: String {
         switch self {
-        case .oneMonth: return "1M"
-        case .threeMonths: return "3M"
-        case .sixMonths: return "6M"
-        case .oneYear: return "1Y"
+        case .oneMonth: return "近1月"
+        case .threeMonths: return "近3月"
+        case .sixMonths: return "近6月"
+        case .oneYear: return "近1年"
+        case .threeYears: return "近3年"
+        case .fiveYears: return "近5年"
         case .all: return "全部"
         }
     }
@@ -40,6 +44,8 @@ public enum ChartRange: String, CaseIterable, Identifiable, Sendable {
         case .threeMonths: return 92
         case .sixMonths: return 184
         case .oneYear: return 366
+        case .threeYears: return 1096
+        case .fiveYears: return 1827
         case .all: return nil
         }
     }

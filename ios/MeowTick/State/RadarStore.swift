@@ -38,6 +38,41 @@ public struct FilteredIndustryRow: Identifiable, Hashable, Sendable {
     public var id: String { item.industry }
 }
 
+public enum IndustrySortOption: String, CaseIterable, Identifiable, Sendable {
+    case marketValue = "marketValue"
+    case shareIncrement = "shareIncrement"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .marketValue: return "按持仓市值排序"
+        case .shareIncrement: return "按持仓增量排序"
+        }
+    }
+}
+
+public enum IndustryDeltaMetric: String, CaseIterable, Identifiable, Sendable {
+    case capitalFlow = "capitalFlow"
+    case percent = "percent"
+
+    public var id: String { rawValue }
+
+    public var symbol: String {
+        switch self {
+        case .capitalFlow: return "¥"
+        case .percent: return "%"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .capitalFlow: return "增量资金"
+        case .percent: return "较上日百分比"
+        }
+    }
+}
+
 @MainActor
 @Observable
 public final class RadarStore {
@@ -48,6 +83,8 @@ public final class RadarStore {
     public private(set) var lastErrorMessage: String?
 
     public var selectedInstitution: InstitutionFilter = .all
+    public var industrySortOption: IndustrySortOption = .marketValue
+    public var industryDeltaMetric: IndustryDeltaMetric = .capitalFlow
 
     private let client: SupabaseClient
     private let cache: DiskCacheStore
@@ -208,6 +245,49 @@ public final class RadarStore {
         .sorted { $0.filteredValue > $1.filteredValue }
     }
 
+    public var sortedFilteredIndustries: [FilteredIndustryRow] {
+        let rows = filteredIndustries
+        switch industrySortOption {
+        case .marketValue:
+            return rows.sorted { lhs, rhs in
+                if lhs.filteredValue != rhs.filteredValue {
+                    return lhs.filteredValue > rhs.filteredValue
+                }
+                return lhs.item.displayOrder < rhs.item.displayOrder
+            }
+        case .shareIncrement:
+            return rows.sorted { lhs, rhs in
+                let lDelta: Double
+                let rDelta: Double
+                switch industryDeltaMetric {
+                case .capitalFlow:
+                    lDelta = lhs.item.estNetFlow1d ?? lhs.item.deltaShare1d ?? -Double.greatestFiniteMagnitude
+                    rDelta = rhs.item.estNetFlow1d ?? rhs.item.deltaShare1d ?? -Double.greatestFiniteMagnitude
+                case .percent:
+                    lDelta = Self.effectiveDelta1dPct(for: lhs.item) ?? -Double.greatestFiniteMagnitude
+                    rDelta = Self.effectiveDelta1dPct(for: rhs.item) ?? -Double.greatestFiniteMagnitude
+                }
+                if lDelta != rDelta {
+                    return lDelta > rDelta
+                }
+                return lhs.filteredValue > rhs.filteredValue
+            }
+        }
+    }
+
+    public static func effectiveDelta1dPct(for item: IndustryItem) -> Double? {
+        if let pct = item.deltaShare1dPct, pct.isFinite {
+            return pct
+        }
+        if let d1 = item.deltaShare1d {
+            let prev = item.totalShare - d1
+            if prev > 0 {
+                return (d1 / prev) * 100.0
+            }
+        }
+        return nil
+    }
+
     public func etfs(inIndustry industry: String) -> [ETFBrief] {
         snapshot.etfBriefs
             .filter { $0.industry == industry }
@@ -229,7 +309,7 @@ public final class RadarStore {
         let tradeDate = snapshot.meta?.tradeDate ?? "2026-11-26"
         let since = CNFormatter.sinceDateString(for: range, from: tradeDate)
 
-        if let cached = etfSeriesCache[code], range != .all || cached.count > 100 {
+        if let cached = etfSeriesCache[code], !cached.isEmpty {
             let filtered = filterSeries(cached, since: since)
             if !filtered.isEmpty { return filtered }
         }
@@ -237,15 +317,13 @@ public final class RadarStore {
         let cacheKey = "etf_series_\(code)"
         if SupabaseConfig.current().isConfigured {
             do {
-                let pts = try await client.fetchETFDailySeries(code: code, since: since)
-                if range == .all || etfSeriesCache[code] == nil {
+                let pts = try await client.fetchETFDailySeries(code: code, since: nil)
+                if !pts.isEmpty {
                     etfSeriesCache[code] = pts
-                }
-                if range == .all {
                     try? await cache.save(pts, key: cacheKey)
                     cacheBytes = await cache.totalCacheBytes()
+                    return filterSeries(pts, since: since)
                 }
-                if !pts.isEmpty { return pts }
             } catch {
                 // fallback to disk cache / sparkline below
             }

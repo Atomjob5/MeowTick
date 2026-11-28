@@ -24,24 +24,46 @@ struct RadarHomeView: View {
                     }
                 }
 
+                let allRows = store.sortedFilteredIndustries
+                let topRows = Array(allRows.prefix(5))
+
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("全部行业")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(MeowTheme.ink1(scheme))
+                    HStack(alignment: .center) {
+                        Button {
+                            router.radarPath.append(RadarRoute.allIndustries)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("全部行业")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(MeowTheme.ink1(scheme))
+                                Text("(\(allRows.count))")
+                                    .meowNumeric(12, weight: .medium)
+                                    .foregroundStyle(MeowTheme.ink3(scheme))
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(MeowTheme.ink3(scheme))
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(AiryPressButtonStyle())
+
                         Spacer()
-                        Text("按持仓市值排序")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(MeowTheme.ink2(scheme))
+
+                        HStack(spacing: 6) {
+                            IndustrySortMenu()
+                            IndustryDeltaMetricToggle()
+                        }
                     }
 
-                    ForEach(store.filteredIndustries) { row in
+                    ForEach(topRows) { row in
                         Button {
                             router.radarPath.append(RadarRoute.industry(row.item.industry))
                         } label: {
                             IndustryRowCard(
                                 row: row,
-                                isFiltered: store.selectedInstitution != .all
+                                isFiltered: store.selectedInstitution != .all,
+                                deltaMetric: store.industryDeltaMetric
                             )
                         }
                         .buttonStyle(AiryPressButtonStyle())
@@ -50,7 +72,7 @@ struct RadarHomeView: View {
             }
             .padding(.horizontal, 18)
             .padding(.top, 8)
-            .padding(.bottom, 96)
+            .padding(.bottom, 24)
         }
         .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
         .navigationBarHidden(true)
@@ -121,6 +143,503 @@ struct RadarHomeView: View {
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(MeowTheme.maltBg(scheme))
+        )
+    }
+}
+
+// MARK: - 行业排序菜单
+
+struct IndustrySortMenu: View {
+    @Environment(RadarStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Menu {
+            ForEach(IndustrySortOption.allCases) { option in
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        store.industrySortOption = option
+                    }
+                } label: {
+                    HStack {
+                        Text(option.title)
+                        if store.industrySortOption == option {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(store.industrySortOption.title)
+                    .font(.system(size: 11.5, weight: .medium))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+            }
+            .foregroundStyle(MeowTheme.sage(scheme))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(MeowTheme.sageBg(scheme))
+            )
+            .contentShape(Capsule())
+        }
+    }
+}
+
+struct IndustryDeltaMetricToggle: View {
+    @Environment(RadarStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(IndustryDeltaMetric.allCases) { metric in
+                let isActive = store.industryDeltaMetric == metric
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        store.industryDeltaMetric = metric
+                    }
+                } label: {
+                    Text(metric.symbol)
+                        .font(.system(size: isActive ? 12.5 : 12, weight: isActive ? .bold : .semibold, design: .rounded))
+                        .foregroundStyle(isActive ? MeowTheme.sage(scheme) : MeowTheme.ink3(scheme))
+                        .frame(width: 26, height: 22)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(isActive ? MeowTheme.bgSurface(scheme) : Color.clear)
+                                .shadow(
+                                    color: isActive ? Color(hex: 0x1A2B24, opacity: 0.08) : .clear,
+                                    radius: 3,
+                                    y: 1
+                                )
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(AiryPressButtonStyle())
+                .accessibilityLabel(metric.label)
+            }
+        }
+        .padding(2.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(MeowTheme.bgSurfaceSoft(scheme))
+        )
+    }
+}
+
+// MARK: - 全部行业页（列表 / 热力图）
+
+struct AllIndustriesView: View {
+    @Environment(RadarStore.self) private var store
+    @Environment(AppPreferences.self) private var prefs
+    @Environment(DeepLinkRouter.self) private var router
+    @Environment(\.colorScheme) private var scheme
+
+    private enum DisplayMode: String, CaseIterable, Identifiable {
+        case list = "列表"
+        case heatmap = "热力图"
+
+        var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .list: return "list.bullet"
+            case .heatmap: return "square.grid.2x2"
+            }
+        }
+    }
+
+    @State private var displayMode: DisplayMode = .list
+
+    var body: some View {
+        let rows = store.sortedFilteredIndustries
+        let isFiltered = store.selectedInstitution != .all
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 6) {
+                    displayModeSegmented
+                    Spacer(minLength: 4)
+                    IndustrySortMenu()
+                    IndustryDeltaMetricToggle()
+                }
+
+                if displayMode == .list {
+                    LazyVStack(spacing: 10) {
+                        ForEach(rows) { row in
+                            Button {
+                                router.radarPath.append(RadarRoute.industry(row.item.industry))
+                            } label: {
+                                IndustryRowCard(
+                                    row: row,
+                                    isFiltered: isFiltered,
+                                    deltaMetric: store.industryDeltaMetric
+                                )
+                            }
+                            .buttonStyle(AiryPressButtonStyle())
+                        }
+                    }
+                } else {
+                    IndustryHeatmapGrid(
+                        rows: rows,
+                        isFiltered: isFiltered,
+                        deltaMetric: store.industryDeltaMetric,
+                        redUpGreenDown: prefs.redUpGreenDown,
+                        scheme: scheme
+                    ) { industryName in
+                        router.radarPath.append(RadarRoute.industry(industryName))
+                    }
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
+        }
+        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .navigationTitle("全部行业")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+    }
+
+    private var displayModeSegmented: some View {
+        HStack(spacing: 0) {
+            ForEach(DisplayMode.allCases) { mode in
+                let isActive = displayMode == mode
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        displayMode = mode
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: mode.icon)
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(mode.rawValue)
+                            .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
+                    }
+                    .foregroundStyle(isActive ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(isActive ? MeowTheme.bgSurface(scheme) : Color.clear)
+                            .shadow(color: isActive ? Color(hex: 0x1A2B24, opacity: 0.06) : .clear, radius: 4, y: 2)
+                    )
+                }
+                .buttonStyle(AiryPressButtonStyle())
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(MeowTheme.bgSurfaceSoft(scheme))
+        )
+    }
+}
+
+// MARK: - 行业热力图网格
+
+private struct IndustryHeatmapGrid: View {
+    let rows: [FilteredIndustryRow]
+    let isFiltered: Bool
+    let deltaMetric: IndustryDeltaMetric
+    let redUpGreenDown: Bool
+    let scheme: ColorScheme
+    let onSelect: (String) -> Void
+
+    private struct TileStyle {
+        let fill: Color
+        let primaryText: Color
+        let secondaryText: Color
+        let border: Color
+        let isNeutral: Bool
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if rows.count >= 3 {
+                if let first = rows.first {
+                    featuredTile(first)
+                }
+
+                let tierTwo = Array(rows.dropFirst().prefix(4))
+                if !tierTwo.isEmpty {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                        ForEach(tierTwo) { row in
+                            mediumTile(row)
+                        }
+                    }
+                }
+
+                let tierThree = Array(rows.dropFirst(5))
+                if !tierThree.isEmpty {
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 7),
+                            GridItem(.flexible(), spacing: 7),
+                            GridItem(.flexible(), spacing: 7)
+                        ],
+                        spacing: 7
+                    ) {
+                        ForEach(tierThree) { row in
+                            compactTile(row)
+                        }
+                    }
+                }
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(rows) { row in
+                        mediumTile(row)
+                    }
+                }
+            }
+
+            legendStrip
+                .padding(.top, 4)
+        }
+    }
+
+    private func featuredTile(_ row: FilteredIndustryRow) -> some View {
+        let style = tileStyle(for: row.item)
+        return Button {
+            onSelect(row.item.industry)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(row.item.industry)
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(style.primaryText)
+                    Text("\(row.filteredEtfCount) 只")
+                        .meowNumeric(11.5, weight: .medium)
+                        .foregroundStyle(style.secondaryText)
+                    if row.item.isAnomaly {
+                        Text("异动")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(style.primaryText)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.white.opacity(style.isNeutral ? 0.14 : 0.22)))
+                    }
+                    Spacer()
+                    Text("占比 \(CNFormatter.formatPercent(row.item.ntRatio, decimals: 1))")
+                        .meowNumeric(11.5, weight: .medium)
+                        .foregroundStyle(style.secondaryText)
+                }
+
+                Spacer(minLength: 0)
+
+                HStack(alignment: .lastTextBaseline) {
+                    Text(deltaText(for: row))
+                        .meowNumeric(20, weight: .bold)
+                        .foregroundStyle(style.primaryText)
+                    Spacer()
+                    Text("持仓 \(CNFormatter.formatYuan(row.filteredValue))")
+                        .meowNumeric(13, weight: .semibold)
+                        .foregroundStyle(style.secondaryText)
+                }
+            }
+            .padding(15)
+            .frame(maxWidth: .infinity, minHeight: 112, maxHeight: 112, alignment: .leading)
+            .background(tileBackground(style: style, cornerRadius: 18))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(AiryPressButtonStyle())
+    }
+
+    private func mediumTile(_ row: FilteredIndustryRow) -> some View {
+        let style = tileStyle(for: row.item)
+        return Button {
+            onSelect(row.item.industry)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 4) {
+                    Text(row.item.industry)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(style.primaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 2)
+                    if row.item.isAnomaly {
+                        Circle()
+                            .fill(style.primaryText.opacity(0.9))
+                            .frame(width: 5, height: 5)
+                    }
+                }
+
+                Spacer(minLength: 0)
+
+                Text(deltaText(for: row))
+                    .meowNumeric(14.5, weight: .bold)
+                    .foregroundStyle(style.primaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                Text(CNFormatter.formatYuan(row.filteredValue))
+                    .meowNumeric(11.5, weight: .medium)
+                    .foregroundStyle(style.secondaryText)
+                    .lineLimit(1)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 98, maxHeight: 98, alignment: .leading)
+            .background(tileBackground(style: style, cornerRadius: 15))
+            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        }
+        .buttonStyle(AiryPressButtonStyle())
+    }
+
+    private func compactTile(_ row: FilteredIndustryRow) -> some View {
+        let style = tileStyle(for: row.item)
+        return Button {
+            onSelect(row.item.industry)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(row.item.industry)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(style.primaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                Spacer(minLength: 0)
+
+                Text(deltaText(for: row))
+                    .meowNumeric(12, weight: .bold)
+                    .foregroundStyle(style.primaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                Text(CNFormatter.formatYuan(row.filteredValue))
+                    .meowNumeric(10.5, weight: .medium)
+                    .foregroundStyle(style.secondaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, minHeight: 86, maxHeight: 86, alignment: .leading)
+            .background(tileBackground(style: style, cornerRadius: 13))
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }
+        .buttonStyle(AiryPressButtonStyle())
+    }
+
+    private func tileBackground(style: TileStyle, cornerRadius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(style.fill)
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(style.isNeutral ? 0.0 : 0.10), Color.clear],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(style.border, lineWidth: 0.7)
+            )
+    }
+
+    private func deltaText(for row: FilteredIndustryRow) -> String {
+        if !isFiltered {
+            switch deltaMetric {
+            case .capitalFlow:
+                if let flow = row.item.estNetFlow1d {
+                    return CNFormatter.formatYuan(flow, signed: true)
+                }
+                if let d1 = row.item.deltaShare1d {
+                    return CNFormatter.formatShares(d1, signed: true)
+                }
+                return "--"
+            case .percent:
+                if let pct = RadarStore.effectiveDelta1dPct(for: row.item) {
+                    return CNFormatter.formatPercent(pct, signed: true, decimals: 2)
+                }
+                return "--"
+            }
+        }
+        return CNFormatter.formatShares(row.filteredAmount)
+    }
+
+    private func tileStyle(for item: IndustryItem) -> TileStyle {
+        let metricVal: Double
+        let absPct = abs(RadarStore.effectiveDelta1dPct(for: item) ?? 0)
+        let absFlowYi = abs((item.estNetFlow1d ?? 0) / 1e8)
+        let absShareYi = abs((item.deltaShare1d ?? 0) / 1e8)
+
+        switch deltaMetric {
+        case .capitalFlow:
+            metricVal = item.estNetFlow1d ?? item.deltaShare1d ?? 0
+        case .percent:
+            metricVal = RadarStore.effectiveDelta1dPct(for: item) ?? 0
+        }
+
+        if abs(metricVal) < 1e-6 {
+            return TileStyle(
+                fill: MeowTheme.bgSurfaceSoft(scheme),
+                primaryText: MeowTheme.ink1(scheme),
+                secondaryText: MeowTheme.ink2(scheme),
+                border: MeowTheme.hairline(scheme),
+                isNeutral: true
+            )
+        }
+
+        let isCoral = (metricVal > 0 && redUpGreenDown) || (metricVal < 0 && !redUpGreenDown)
+        let isDark = scheme == .dark
+
+        let fillColor: Color
+        if absPct >= 2.0 || absFlowYi >= 10.0 || absShareYi >= 10.0 {
+            fillColor = isCoral
+                ? Color(hex: isDark ? 0xD4484C : 0xC93B3F)
+                : Color(hex: isDark ? 0x1E966C : 0x187D5A)
+        } else if absPct >= 0.5 || absFlowYi >= 1.0 || absShareYi >= 1.0 {
+            fillColor = isCoral
+                ? Color(hex: isDark ? 0xB14145 : 0xDF5B5E)
+                : Color(hex: isDark ? 0x20785A : 0x289B73)
+        } else {
+            fillColor = isCoral
+                ? Color(hex: isDark ? 0x8B3A3D : 0xE87C7F)
+                : Color(hex: isDark ? 0x235C48 : 0x4EB08D)
+        }
+
+        return TileStyle(
+            fill: fillColor,
+            primaryText: .white,
+            secondaryText: Color.white.opacity(0.86),
+            border: Color.white.opacity(isDark ? 0.14 : 0.18),
+            isNeutral: false
+        )
+    }
+
+    private var legendStrip: some View {
+        let isDark = scheme == .dark
+        let outflowStrong = redUpGreenDown ? Color(hex: isDark ? 0x1E966C : 0x187D5A) : Color(hex: isDark ? 0xD4484C : 0xC93B3F)
+        let outflowMild = redUpGreenDown ? Color(hex: isDark ? 0x235C48 : 0x4EB08D) : Color(hex: isDark ? 0x8B3A3D : 0xE87C7F)
+        let inflowMild = redUpGreenDown ? Color(hex: isDark ? 0x8B3A3D : 0xE87C7F) : Color(hex: isDark ? 0x235C48 : 0x4EB08D)
+        let inflowStrong = redUpGreenDown ? Color(hex: isDark ? 0xD4484C : 0xC93B3F) : Color(hex: isDark ? 0x1E966C : 0x187D5A)
+
+        return HStack(spacing: 8) {
+            Text("净流出")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(MeowTheme.ink2(scheme))
+
+            HStack(spacing: 3) {
+                ForEach([outflowStrong, outflowMild, MeowTheme.bgSurfaceSoft(scheme), inflowMild, inflowStrong], id: \.self) { color in
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(color)
+                        .frame(width: 14, height: 10)
+                }
+            }
+
+            Text("净流入")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(MeowTheme.ink2(scheme))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(MeowTheme.bgSurface(scheme))
         )
     }
 }

@@ -10,6 +10,7 @@ struct IndustryDetailView: View {
 
     @State private var range: ChartRange = .threeMonths
     @State private var trendPoints: [IndustryDailyPoint] = []
+    @State private var selectedIndex: Int?
     @State private var isLoading = false
 
     private var industryItem: IndustryItem? {
@@ -36,6 +37,7 @@ struct IndustryDetailView: View {
         .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
         .navigationTitle(industryName)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Text("\(members.count) 只 ETF")
@@ -45,6 +47,7 @@ struct IndustryDetailView: View {
         }
         .task(id: range) {
             isLoading = true
+            selectedIndex = nil
             trendPoints = await store.loadIndustryDailyTrends(industry: industryName, range: range)
             isLoading = false
         }
@@ -62,7 +65,7 @@ struct IndustryDetailView: View {
         )
         let latestShare = industryItem?.totalShare ?? (valid.last.map { $0.shareYi * 1e8 } ?? 0)
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("行业总份额走势")
                     .font(.system(size: 13, weight: .semibold))
@@ -72,8 +75,6 @@ struct IndustryDetailView: View {
                     .meowNumeric(11.5, weight: .medium)
                     .foregroundStyle(MeowTheme.ink3(scheme))
             }
-
-            rangeSelector
 
             if valid.isEmpty {
                 HStack {
@@ -87,13 +88,18 @@ struct IndustryDetailView: View {
                     }
                     Spacer()
                 }
-                .frame(height: 156)
+                .frame(height: 170)
             } else {
                 let minVal = (valid.map(\.shareYi).min() ?? 0) * 0.96
                 let maxVal = (valid.map(\.shareYi).max() ?? 1) * 1.03
-                Chart(valid, id: \.date) { pt in
+                let indexed = Array(valid.enumerated())
+                let xTicks = ChartAxisHelper.alipayTicks(count: valid.count)
+                let activeIdx = selectedIndex.map { min(max($0, 0), valid.count - 1) }
+                let activePt = activeIdx.map { valid[$0] }
+
+                Chart(indexed, id: \.offset) { idx, pt in
                     AreaMark(
-                        x: .value("日期", pt.date),
+                        x: .value("序号", idx),
                         yStart: .value("基线", minVal),
                         yEnd: .value("份额", pt.shareYi)
                     )
@@ -107,19 +113,43 @@ struct IndustryDetailView: View {
                     )
 
                     LineMark(
-                        x: .value("日期", pt.date),
+                        x: .value("序号", idx),
                         y: .value("份额", pt.shareYi)
                     )
                     .interpolationMethod(.catmullRom)
                     .lineStyle(StrokeStyle(lineWidth: 2.1, lineCap: .round))
                     .foregroundStyle(lineColor)
+
+                    if let activeIdx, let activePt, idx == activeIdx {
+                        RuleMark(x: .value("选中X", activeIdx))
+                            .foregroundStyle(lineColor.opacity(0.65))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                        RuleMark(y: .value("选中Y", activePt.shareYi))
+                            .foregroundStyle(lineColor.opacity(0.65))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                        PointMark(
+                            x: .value("序号", activeIdx),
+                            y: .value("份额", activePt.shareYi)
+                        )
+                        .symbolSize(56)
+                        .foregroundStyle(lineColor)
+                    }
                 }
+                .chartXScale(domain: 0...max(1, valid.count - 1))
                 .chartYScale(domain: minVal...max(maxVal, minVal + 0.1))
+                .sensoryFeedback(.selection, trigger: activeIdx)
                 .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 3)) { value in
-                        AxisValueLabel {
-                            if let str = value.as(String.self) {
-                                Text(CNFormatter.shortDate(str))
+                    AxisMarks(values: xTicks) { value in
+                        if let idx = value.as(Int.self), idx >= 0, idx < valid.count {
+                            let anchor: UnitPoint = {
+                                if idx == 0 { return .topLeading }
+                                if idx == valid.count - 1 { return .topTrailing }
+                                return .top
+                            }()
+                            AxisValueLabel(anchor: anchor) {
+                                Text(ChartAxisHelper.axisDateLabel(valid[idx].date))
                                     .meowNumeric(10, weight: .regular)
                                     .foregroundStyle(MeowTheme.ink3(scheme))
                             }
@@ -127,7 +157,7 @@ struct IndustryDetailView: View {
                     }
                 }
                 .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6, dash: [3, 3]))
                             .foregroundStyle(MeowTheme.hairline(scheme))
                         AxisValueLabel {
@@ -139,41 +169,25 @@ struct IndustryDetailView: View {
                         }
                     }
                 }
-                .frame(height: 156)
+                .chartOverlay { proxy in
+                    ChartCrosshairOverlay(
+                        proxy: proxy,
+                        selectedIndex: $selectedIndex,
+                        datesCount: valid.count,
+                        activeIndex: activeIdx,
+                        activeDateText: activePt.map { ChartAxisHelper.axisDateLabel($0.date) },
+                        activeYValue: activePt?.shareYi,
+                        activeYText: activePt.map { String(format: "%.1f亿", $0.shareYi) },
+                        accentColor: lineColor
+                    )
+                }
+                .frame(height: 172)
             }
+
+            ChartRangeBar(selection: $range)
         }
         .padding(16)
         .airyCard(cornerRadius: 22)
-    }
-
-    private var rangeSelector: some View {
-        HStack(spacing: 0) {
-            ForEach(ChartRange.allCases) { r in
-                let isActive = range == r
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        range = r
-                    }
-                } label: {
-                    Text(r.title)
-                        .font(.system(size: 12, weight: isActive ? .semibold : .medium))
-                        .foregroundStyle(isActive ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(isActive ? MeowTheme.bgSurface(scheme) : Color.clear)
-                                .shadow(color: isActive ? Color(hex: 0x1A2B24, opacity: 0.06) : .clear, radius: 4, y: 2)
-                        )
-                }
-                .buttonStyle(AiryPressButtonStyle())
-            }
-        }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(MeowTheme.bgSurfaceSoft(scheme))
-        )
     }
 
     private var membersSection: some View {

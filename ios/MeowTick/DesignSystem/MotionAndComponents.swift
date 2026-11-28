@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 
 // MARK: - Emil Kowalski 气囊按压反馈
 
@@ -332,5 +333,482 @@ public struct TagPill: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
             .background(Capsule().fill(bg))
+    }
+}
+
+// MARK: - 折线图 7 周期滑动条 + 全部周期弹层（参考支付宝）
+
+public struct ChartRangeBar: View {
+    @Environment(\.colorScheme) private var scheme
+    @Binding var selection: ChartRange
+    @State private var showSheet = false
+
+    public init(selection: Binding<ChartRange>) {
+        self._selection = selection
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(ChartRange.allCases) { item in
+                            let isActive = selection == item
+                            Button {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    selection = item
+                                }
+                            } label: {
+                                Text(item.title)
+                                    .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
+                                    .foregroundStyle(isActive ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(isActive ? MeowTheme.sageBg(scheme) : Color.clear)
+                                    )
+                            }
+                            .buttonStyle(AiryPressButtonStyle())
+                            .id(item)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .mask(
+                    HStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(
+                            colors: [.black, .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 22)
+                    }
+                )
+                .onChange(of: selection) { _, newValue in
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(newValue, anchor: .center)
+                    }
+                }
+            }
+
+            Button {
+                showSheet = true
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(MeowTheme.ink2(scheme))
+                    .frame(width: 32, height: 32)
+                    .background(
+                        Circle()
+                            .fill(MeowTheme.bgSurfaceSoft(scheme).opacity(0.65))
+                            .overlay(
+                                Circle().stroke(MeowTheme.hairline(scheme), lineWidth: 0.8)
+                            )
+                    )
+            }
+            .buttonStyle(AiryPressButtonStyle())
+            .accessibilityLabel("展开全部周期选择")
+        }
+        .sheet(isPresented: $showSheet) {
+            rangePickerSheet
+        }
+    }
+
+    private var rangePickerSheet: some View {
+        let columns = [GridItem(.adaptive(minimum: 74), spacing: 10)]
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("周期选择")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(MeowTheme.ink1(scheme))
+                Spacer()
+                Button {
+                    showSheet = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(MeowTheme.ink2(scheme))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AiryPressButtonStyle())
+            }
+
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                ForEach(ChartRange.allCases) { item in
+                    let isActive = selection == item
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            selection = item
+                        }
+                        showSheet = false
+                    } label: {
+                        Text(item.title)
+                            .font(.system(size: 14, weight: isActive ? .semibold : .medium))
+                            .foregroundStyle(isActive ? MeowTheme.sage(scheme) : MeowTheme.ink1(scheme))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(isActive ? MeowTheme.sageBg(scheme) : MeowTheme.bgSurface(scheme))
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .stroke(
+                                                isActive ? Color.clear : MeowTheme.hairline(scheme),
+                                                lineWidth: 0.9
+                                            )
+                                    )
+                            )
+                    }
+                    .buttonStyle(AiryPressButtonStyle())
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 22)
+        .padding(.bottom, 16)
+        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .presentationDetents([.height(240)])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+// MARK: - 走势行业多选滑动条 + 全部行业弹层
+
+public struct IndustrySelectionBar: View {
+    @Environment(\.colorScheme) private var scheme
+    let industries: [IndustryItem]
+    let selectedIndustries: [String]
+    let maxSelection: Int
+    let onToggle: (String) -> Void
+
+    @State private var showSheet = false
+
+    public init(
+        industries: [IndustryItem],
+        selectedIndustries: [String],
+        maxSelection: Int = 5,
+        onToggle: @escaping (String) -> Void
+    ) {
+        self.industries = industries
+        self.selectedIndustries = selectedIndustries
+        self.maxSelection = maxSelection
+        self.onToggle = onToggle
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(industries) { ind in
+                            let selectedIdx = selectedIndustries.firstIndex(of: ind.industry)
+                            let isSelected = selectedIdx != nil
+                            Button {
+                                onToggle(ind.industry)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if let idx = selectedIdx {
+                                        Circle()
+                                            .fill(MeowTheme.chartPalette[idx % MeowTheme.chartPalette.count])
+                                            .frame(width: 6, height: 6)
+                                    }
+                                    Text(ind.industry)
+                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                }
+                                .foregroundStyle(isSelected ? MeowTheme.ink1(scheme) : MeowTheme.ink2(scheme))
+                                .padding(.horizontal, 11)
+                                .frame(height: 30)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(isSelected ? MeowTheme.bgSurface(scheme) : MeowTheme.bgSurfaceSoft(scheme))
+                                        .overlay(
+                                            Capsule(style: .continuous).stroke(
+                                                isSelected ? MeowTheme.sage(scheme).opacity(0.45) : Color.clear,
+                                                lineWidth: 1
+                                            )
+                                        )
+                                )
+                            }
+                            .buttonStyle(AiryPressButtonStyle())
+                            .id(ind.industry)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .mask(
+                    HStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(
+                            colors: [.black, .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 22)
+                    }
+                )
+                .onChange(of: selectedIndustries.last) { _, newValue in
+                    if let last = newValue {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(last, anchor: .center)
+                        }
+                    }
+                }
+            }
+
+            Button {
+                showSheet = true
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(MeowTheme.ink2(scheme))
+                    .frame(width: 32, height: 32)
+                    .background(
+                        Circle()
+                            .fill(MeowTheme.bgSurfaceSoft(scheme).opacity(0.65))
+                            .overlay(
+                                Circle().stroke(MeowTheme.hairline(scheme), lineWidth: 0.8)
+                            )
+                    )
+            }
+            .buttonStyle(AiryPressButtonStyle())
+            .accessibilityLabel("展开全部行业选择")
+        }
+        .sheet(isPresented: $showSheet) {
+            industryPickerSheet
+        }
+    }
+
+    private var industryPickerSheet: some View {
+        let columns = [GridItem(.adaptive(minimum: 94), spacing: 10)]
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("行业选择")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(MeowTheme.ink1(scheme))
+                    Text("最多同时对比 \(maxSelection) 个行业，已选 \(selectedIndustries.count)/\(maxSelection)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(MeowTheme.ink2(scheme))
+                }
+                Spacer()
+                Button {
+                    showSheet = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(MeowTheme.ink2(scheme))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AiryPressButtonStyle())
+            }
+
+            ScrollView {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
+                    ForEach(industries) { ind in
+                        let selectedIdx = selectedIndustries.firstIndex(of: ind.industry)
+                        let isSelected = selectedIdx != nil
+                        Button {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                onToggle(ind.industry)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if let idx = selectedIdx {
+                                    Circle()
+                                        .fill(MeowTheme.chartPalette[idx % MeowTheme.chartPalette.count])
+                                        .frame(width: 6, height: 6)
+                                }
+                                Text(ind.industry)
+                                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+                            .foregroundStyle(isSelected ? MeowTheme.sage(scheme) : MeowTheme.ink1(scheme))
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 10)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(isSelected ? MeowTheme.sageBg(scheme) : MeowTheme.bgSurface(scheme))
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .stroke(
+                                                isSelected ? MeowTheme.sage(scheme).opacity(0.42) : MeowTheme.hairline(scheme),
+                                                lineWidth: 0.9
+                                            )
+                                    )
+                            )
+                        }
+                        .buttonStyle(AiryPressButtonStyle())
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 22)
+        .padding(.bottom, 16)
+        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+// MARK: - 折线图横坐标 3 刻度 & 十字准星浮标
+
+public enum ChartAxisHelper {
+    public static func alipayTicks(count: Int) -> [Int] {
+        guard count > 0 else { return [] }
+        if count == 1 { return [0] }
+        if count == 2 { return [0, 1] }
+        return [0, count / 2, count - 1]
+    }
+
+    public static func axisDateLabel(_ isoDate: String) -> String {
+        String(isoDate.prefix(10))
+    }
+}
+
+public struct ChartCoordPill: View {
+    @Environment(\.colorScheme) private var scheme
+    let text: String
+    let accent: Color
+
+    public init(text: String, accent: Color) {
+        self.text = text
+        self.accent = accent
+    }
+
+    public var body: some View {
+        Text(text)
+            .meowNumeric(10.5, weight: .semibold)
+            .foregroundStyle(accent)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(scheme == .dark ? MeowTheme.bgSurfaceSoft(scheme) : MeowTheme.bgSurface(scheme))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(accent.opacity(scheme == .dark ? 0.16 : 0.10))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(accent.opacity(0.28), lineWidth: 0.6)
+                    )
+                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.25 : 0.06), radius: 3, y: 1)
+            )
+    }
+}
+
+public struct ChartCrosshairOverlay: View {
+    let proxy: ChartProxy
+    @Binding var selectedIndex: Int?
+    let datesCount: Int
+    let activeIndex: Int?
+    let activeDateText: String?
+    let activeYValue: Double?
+    let activeYText: String?
+    let accentColor: Color
+    var onTouchLocation: ((CGPoint, CGRect, ChartProxy, Int) -> Void)? = nil
+
+    public init(
+        proxy: ChartProxy,
+        selectedIndex: Binding<Int?>,
+        datesCount: Int,
+        activeIndex: Int?,
+        activeDateText: String?,
+        activeYValue: Double?,
+        activeYText: String?,
+        accentColor: Color,
+        onTouchLocation: ((CGPoint, CGRect, ChartProxy, Int) -> Void)? = nil
+    ) {
+        self.proxy = proxy
+        self._selectedIndex = selectedIndex
+        self.datesCount = datesCount
+        self.activeIndex = activeIndex
+        self.activeDateText = activeDateText
+        self.activeYValue = activeYValue
+        self.activeYText = activeYText
+        self.accentColor = accentColor
+        self.onTouchLocation = onTouchLocation
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            let plotRect: CGRect? = proxy.plotFrame.map { geo[$0] }
+
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(
+                        SpatialTapGesture()
+                            .onEnded { value in
+                                guard let rect = plotRect, datesCount > 0 else { return }
+                                handleTap(at: value.location, in: rect)
+                            }
+                    )
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 8)
+                            .onChanged { value in
+                                guard let rect = plotRect, datesCount > 0 else { return }
+                                guard abs(value.translation.width) > abs(value.translation.height) * 1.1 else { return }
+                                updateIndex(at: value.location, in: rect)
+                            }
+                    )
+
+                if let rect = plotRect,
+                   let idx = activeIndex,
+                   let dateText = activeDateText,
+                   let yVal = activeYValue,
+                   let yText = activeYText,
+                   let px = proxy.position(forX: idx),
+                   let py = proxy.position(forY: yVal) {
+                    let pillY = min(max(rect.minY + py, rect.minY + 12), rect.maxY - 12)
+                    let pillX = min(max(rect.minX + px, rect.minX + 40), rect.maxX - 40)
+                    let yBadgeX = max(24, rect.minX * 0.48)
+
+                    ChartCoordPill(text: yText, accent: accentColor)
+                        .position(x: yBadgeX, y: pillY)
+                        .allowsHitTesting(false)
+
+                    ChartCoordPill(text: dateText, accent: accentColor)
+                        .position(x: pillX, y: rect.maxY + 11)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    private func clampIndex(for location: CGPoint, in rect: CGRect) -> Int? {
+        let localX = min(max(location.x - rect.minX, 0), rect.width)
+        guard let rawIdx = proxy.value(atX: localX, as: Int.self) else { return nil }
+        return min(max(rawIdx, 0), max(0, datesCount - 1))
+    }
+
+    private func handleTap(at location: CGPoint, in rect: CGRect) {
+        guard rect.contains(location), let idx = clampIndex(for: location, in: rect) else {
+            selectedIndex = nil
+            return
+        }
+        let tolerance = max(1, datesCount / 45)
+        if let curr = selectedIndex, abs(curr - idx) <= tolerance, onTouchLocation == nil {
+            selectedIndex = nil
+            return
+        }
+        selectedIndex = idx
+        onTouchLocation?(location, rect, proxy, idx)
+    }
+
+    private func updateIndex(at location: CGPoint, in rect: CGRect) {
+        guard let idx = clampIndex(for: location, in: rect) else { return }
+        selectedIndex = idx
+        onTouchLocation?(location, rect, proxy, idx)
     }
 }

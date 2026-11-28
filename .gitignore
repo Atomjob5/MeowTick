@@ -18,6 +18,7 @@ logs/
 !*.xcworkspace/contents.xcworkspacedata
 xcuserdata/
 DerivedData/
+ios/build/
 .build/
 .swiftpm/
 

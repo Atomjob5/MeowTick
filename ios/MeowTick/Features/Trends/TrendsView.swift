@@ -24,7 +24,8 @@ struct TrendsView: View {
     @State private var selectedIndustries: [String] = []
     @State private var dailySeriesMap: [String: [IndustryDailyPoint]] = [:]
     @State private var periodRows: [IndustryHolderPeriod] = []
-    @State private var selectedDate: String?
+    @State private var selectedIndex: Int?
+    @State private var focusedSeries: String?
     @State private var isLoading = false
 
     private var availableIndustries: [IndustryItem] {
@@ -42,7 +43,7 @@ struct TrendsView: View {
             }
             .padding(.horizontal, 18)
             .padding(.top, 8)
-            .padding(.bottom, 96)
+            .padding(.bottom, 24)
         }
         .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
         .navigationBarHidden(true)
@@ -50,6 +51,7 @@ struct TrendsView: View {
             if selectedIndustries.isEmpty {
                 selectedIndustries = Array(availableIndustries.prefix(4).map(\.industry))
             }
+            selectedIndex = nil
             await loadChartData()
         }
     }
@@ -60,9 +62,6 @@ struct TrendsView: View {
                 .font(.system(size: 26, weight: .bold, design: .rounded))
                 .foregroundStyle(MeowTheme.ink1(scheme))
             Spacer()
-            Text(mode == .dailyShare ? "真实日频总份额" : "点位准确报告期")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(MeowTheme.ink2(scheme))
         }
     }
 
@@ -73,7 +72,7 @@ struct TrendsView: View {
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) {
                         mode = m
-                        selectedDate = nil
+                        selectedIndex = nil
                     }
                 } label: {
                     Text(m.rawValue)
@@ -98,46 +97,17 @@ struct TrendsView: View {
     }
 
     private var industryPickerStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                ForEach(availableIndustries) { ind in
-                    let isSelected = selectedIndustries.contains(ind.industry)
-                    Button {
-                        toggleIndustry(ind.industry)
-                    } label: {
-                        HStack(spacing: 5) {
-                            if isSelected, let idx = selectedIndustries.firstIndex(of: ind.industry) {
-                                Circle()
-                                    .fill(MeowTheme.chartPalette[idx % MeowTheme.chartPalette.count])
-                                    .frame(width: 6, height: 6)
-                            }
-                            Text(ind.industry)
-                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                        }
-                        .foregroundStyle(isSelected ? MeowTheme.ink1(scheme) : MeowTheme.ink2(scheme))
-                        .padding(.horizontal, 11)
-                        .frame(height: 30)
-                        .background(
-                            Capsule()
-                                .fill(isSelected ? MeowTheme.bgSurface(scheme) : MeowTheme.bgSurfaceSoft(scheme))
-                                .overlay(
-                                    Capsule().stroke(
-                                        isSelected ? MeowTheme.sage(scheme).opacity(0.45) : Color.clear,
-                                        lineWidth: 1
-                                    )
-                                )
-                        )
-                    }
-                    .buttonStyle(AiryPressButtonStyle())
-                }
-            }
-            .padding(.horizontal, 18)
+        IndustrySelectionBar(
+            industries: availableIndustries,
+            selectedIndustries: selectedIndustries,
+            maxSelection: 5
+        ) { name in
+            toggleIndustry(name)
         }
-        .padding(.horizontal, -18)
     }
 
     private var chartCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if mode == .dailyShare {
                 HStack(spacing: 8) {
                     HStack(spacing: 0) {
@@ -145,6 +115,7 @@ struct TrendsView: View {
                             let active = freq == f
                             Button {
                                 freq = f
+                                selectedIndex = nil
                             } label: {
                                 Text(f.rawValue)
                                     .font(.system(size: 11.5, weight: active ? .semibold : .medium))
@@ -162,30 +133,7 @@ struct TrendsView: View {
                     .background(RoundedRectangle(cornerRadius: 10).fill(MeowTheme.bgSurfaceSoft(scheme)))
 
                     Spacer()
-
-                    HStack(spacing: 4) {
-                        ForEach([ChartRange.threeMonths, .sixMonths, .oneYear, .all]) { r in
-                            let active = range == r
-                            Button {
-                                range = r
-                            } label: {
-                                Text(r.title)
-                                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                                    .foregroundStyle(active ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(active ? MeowTheme.sageBg(scheme) : Color.clear)
-                                    )
-                            }
-                        }
-                    }
                 }
-            } else {
-                Text("各行业历史报告期国家队持仓份额（含已退出标的 · 点位准确）")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(MeowTheme.ink2(scheme))
             }
 
             if isLoading {
@@ -196,6 +144,10 @@ struct TrendsView: View {
             } else {
                 periodMultiLineChart
             }
+
+            if mode == .dailyShare {
+                ChartRangeBar(selection: $range)
+            }
         }
         .padding(16)
         .airyCard(cornerRadius: 22)
@@ -205,6 +157,14 @@ struct TrendsView: View {
         let id: String
         let series: String
         let date: String
+        let valueYi: Double
+    }
+
+    private struct IndexedSeriesPoint: Identifiable {
+        let id: String
+        let series: String
+        let date: String
+        let xIndex: Int
         let valueYi: Double
     }
 
@@ -263,9 +223,35 @@ struct TrendsView: View {
     }
 
     private func multiLineChartView(pts: [ChartSeriesPoint]) -> some View {
-        Chart(pts) { pt in
+        let dates = Array(Set(pts.map(\.date))).sorted()
+        let dateIndexMap = Dictionary(uniqueKeysWithValues: dates.enumerated().map { ($1, $0) })
+        let indexedPts = pts.compactMap { pt -> IndexedSeriesPoint? in
+            guard let idx = dateIndexMap[pt.date] else { return nil }
+            return IndexedSeriesPoint(
+                id: pt.id,
+                series: pt.series,
+                date: pt.date,
+                xIndex: idx,
+                valueYi: pt.valueYi
+            )
+        }
+        let xTicks = ChartAxisHelper.alipayTicks(count: dates.count)
+        let activeIdx = selectedIndex.map { min(max($0, 0), max(0, dates.count - 1)) }
+        let pointsAtActive = activeIdx.map { idx in indexedPts.filter { $0.xIndex == idx } } ?? []
+        let targetSeries = focusedSeries.flatMap { name in
+            pointsAtActive.contains { $0.series == name } ? name : nil
+        } ?? selectedIndustries.first
+        let activePoint = pointsAtActive.first { $0.series == targetSeries } ?? pointsAtActive.first
+        let accentColor: Color = {
+            if let s = activePoint?.series, let sIdx = selectedIndustries.firstIndex(of: s) {
+                return MeowTheme.chartPalette[sIdx % MeowTheme.chartPalette.count]
+            }
+            return MeowTheme.sage(scheme)
+        }()
+
+        return Chart(indexedPts) { pt in
             LineMark(
-                x: .value("日期", pt.date),
+                x: .value("序号", pt.xIndex),
                 y: .value("份额(亿)", pt.valueYi),
                 series: .value("行业", pt.series)
             )
@@ -273,24 +259,42 @@ struct TrendsView: View {
             .lineStyle(StrokeStyle(lineWidth: 2.0, lineCap: .round))
             .foregroundStyle(by: .value("行业", pt.series))
 
-            if let selectedDate, pt.date == selectedDate {
-                RuleMark(x: .value("选中", selectedDate))
-                    .foregroundStyle(MeowTheme.ink3(scheme).opacity(0.4))
-                    .lineStyle(StrokeStyle(lineWidth: 1))
+            if let activePoint {
+                RuleMark(x: .value("选中X", activePoint.xIndex))
+                    .foregroundStyle(accentColor.opacity(0.65))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                RuleMark(y: .value("选中Y", activePoint.valueYi))
+                    .foregroundStyle(accentColor.opacity(0.65))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                if pt.id == activePoint.id {
+                    PointMark(
+                        x: .value("序号", activePoint.xIndex),
+                        y: .value("份额(亿)", activePoint.valueYi)
+                    )
+                    .symbolSize(56)
+                    .foregroundStyle(accentColor)
+                }
             }
         }
         .chartForegroundStyleScale(
             domain: selectedIndustries,
             range: selectedIndustries.indices.map { MeowTheme.chartPalette[$0 % MeowTheme.chartPalette.count] }
         )
-        .chartXSelection(value: $selectedDate)
-        .sensoryFeedback(.selection, trigger: selectedDate)
-        .chartLegend(position: .bottom, alignment: .leading, spacing: 10)
+        .chartXScale(domain: 0...max(1, dates.count - 1))
+        .sensoryFeedback(.selection, trigger: activeIdx)
+        .chartLegend(.hidden)
         .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 4)) { value in
-                AxisValueLabel {
-                    if let s = value.as(String.self) {
-                        Text(CNFormatter.shortDate(s))
+            AxisMarks(values: xTicks) { value in
+                if let idx = value.as(Int.self), idx >= 0, idx < dates.count {
+                    let anchor: UnitPoint = {
+                        if idx == 0 { return .topLeading }
+                        if idx == dates.count - 1 { return .topTrailing }
+                        return .top
+                    }()
+                    AxisValueLabel(anchor: anchor) {
+                        Text(ChartAxisHelper.axisDateLabel(dates[idx]))
                             .meowNumeric(10, weight: .regular)
                             .foregroundStyle(MeowTheme.ink3(scheme))
                     }
@@ -298,7 +302,7 @@ struct TrendsView: View {
             }
         }
         .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6, dash: [3, 3]))
                     .foregroundStyle(MeowTheme.hairline(scheme))
                 AxisValueLabel {
@@ -310,15 +314,45 @@ struct TrendsView: View {
                 }
             }
         }
-        .frame(height: 220)
+        .chartOverlay { proxy in
+            ChartCrosshairOverlay(
+                proxy: proxy,
+                selectedIndex: $selectedIndex,
+                datesCount: dates.count,
+                activeIndex: activePoint?.xIndex,
+                activeDateText: activePoint.map { ChartAxisHelper.axisDateLabel($0.date) },
+                activeYValue: activePoint?.valueYi,
+                activeYText: activePoint.map { String(format: "%.1f亿", $0.valueYi) },
+                accentColor: accentColor
+            ) { location, rect, chartProxy, idx in
+                let localY = location.y - rect.minY
+                if let hoveredVal = chartProxy.value(atY: localY, as: Double.self) {
+                    let candidates = indexedPts.filter { $0.xIndex == idx }
+                    if let nearest = candidates.min(by: { abs($0.valueYi - hoveredVal) < abs($1.valueYi - hoveredVal) }) {
+                        focusedSeries = nearest.series
+                    }
+                }
+            }
+        }
+        .frame(height: 214)
     }
 
     private var summaryListCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let dates = Array(Set(dailyChartPoints.map(\.date))).sorted()
+        let activeDate: String? = selectedIndex.flatMap { idx in
+            guard !dates.isEmpty else { return nil }
+            let clamped = min(max(idx, 0), dates.count - 1)
+            return dates[clamped]
+        }
+
+        return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(selectedIndustries.enumerated()), id: \.element) { idx, indName in
                 if let item = store.industryItem(named: indName) {
                     if idx > 0 {
                         Divider().overlay(MeowTheme.hairline(scheme)).padding(.horizontal, 15)
+                    }
+                    let pointAtDate = activeDate.flatMap { d in
+                        dailyChartPoints.first { $0.series == indName && $0.date == d }
                     }
                     HStack {
                         Circle()
@@ -329,12 +363,21 @@ struct TrendsView: View {
                             .foregroundStyle(MeowTheme.ink1(scheme))
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text(CNFormatter.formatShares(item.totalShare))
-                                .meowNumeric(13.5, weight: .semibold)
-                                .foregroundStyle(MeowTheme.ink1(scheme))
-                            Text("国家队占比 \(CNFormatter.formatPercent(item.ntRatio))")
-                                .meowNumeric(11, weight: .medium)
-                                .foregroundStyle(MeowTheme.ink2(scheme))
+                            if let p = pointAtDate {
+                                Text(String(format: "%.1f亿份", p.valueYi))
+                                    .meowNumeric(13.5, weight: .semibold)
+                                    .foregroundStyle(MeowTheme.ink1(scheme))
+                                Text("\(ChartAxisHelper.axisDateLabel(p.date)) 总份额")
+                                    .meowNumeric(11, weight: .medium)
+                                    .foregroundStyle(MeowTheme.sage(scheme))
+                            } else {
+                                Text(CNFormatter.formatShares(item.totalShare))
+                                    .meowNumeric(13.5, weight: .semibold)
+                                    .foregroundStyle(MeowTheme.ink1(scheme))
+                                Text("国家队占比 \(CNFormatter.formatPercent(item.ntRatio))")
+                                    .meowNumeric(11, weight: .medium)
+                                    .foregroundStyle(MeowTheme.ink2(scheme))
+                            }
                         }
                     }
                     .padding(.horizontal, 15)
@@ -346,6 +389,7 @@ struct TrendsView: View {
     }
 
     private func toggleIndustry(_ name: String) {
+        selectedIndex = nil
         if let idx = selectedIndustries.firstIndex(of: name) {
             if selectedIndustries.count > 1 {
                 selectedIndustries.remove(at: idx)

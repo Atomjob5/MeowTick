@@ -9,6 +9,7 @@ public enum AppTab: Hashable, Sendable {
 }
 
 public enum RadarRoute: Hashable, Sendable {
+    case allIndustries
     case industry(String)
     case etf(String)
     case collectorLogs
