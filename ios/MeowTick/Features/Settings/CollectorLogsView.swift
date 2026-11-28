@@ -2,11 +2,16 @@ import SwiftUI
 
 struct CollectorLogsView: View {
     @Environment(RadarStore.self) private var store
+    @Environment(WatchPoolStore.self) private var watchStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
 
     @State private var runs: [CollectorRun] = []
     @State private var isLoading = true
+    @State private var isSyncingAction = false
+    @State private var showTokenSheet = false
+    @State private var syncFeedbackTitle: String?
+    @State private var syncFeedbackMessage: String?
 
     var body: some View {
         ScrollView {
@@ -28,9 +33,70 @@ struct CollectorLogsView: View {
         .navigationTitle("采集日志")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    handleSyncTap()
+                } label: {
+                    HStack(spacing: 4) {
+                        if isSyncingAction {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        Text(isSyncingAction ? "同步中" : "立即同步")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                    .modifier(CollectorSyncGlassModifier(scheme: scheme, style: themeStyle))
+                }
+                .disabled(isSyncingAction)
+                .accessibilityLabel("立即同步")
+            }
+        }
+        .refreshable {
+            runs = await store.loadCollectorRuns(force: true)
+        }
         .task {
-            runs = await store.loadCollectorRuns()
+            runs = await store.loadCollectorRuns(force: true)
             isLoading = false
+        }
+        .sheet(isPresented: $showTokenSheet) {
+            AdminTokenSheet()
+        }
+        .alert(
+            syncFeedbackTitle ?? "",
+            isPresented: Binding(
+                get: { syncFeedbackTitle != nil },
+                set: { if !$0 { syncFeedbackTitle = nil; syncFeedbackMessage = nil } }
+            )
+        ) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text(syncFeedbackMessage ?? "")
+        }
+    }
+
+    private func handleSyncTap() {
+        guard watchStore.hasAdminToken else {
+            showTokenSheet = true
+            return
+        }
+        Task { await triggerSyncNow() }
+    }
+
+    private func triggerSyncNow() async {
+        isSyncingAction = true
+        defer { isSyncingAction = false }
+        do {
+            _ = try await watchStore.triggerSync(mode: "daily")
+            syncFeedbackTitle = "已触发同步"
+            syncFeedbackMessage = "GitHub Actions 采集任务已派发，预计约 1 分钟完成，下拉即可刷新最新日志。"
+        } catch {
+            syncFeedbackTitle = "触发同步失败"
+            syncFeedbackMessage = error.localizedDescription
         }
     }
 
@@ -82,5 +148,29 @@ struct CollectorLogsView: View {
         .padding(.horizontal, 15)
         .padding(.vertical, 12)
         .airyCard(cornerRadius: 18)
+    }
+}
+
+private struct CollectorSyncGlassModifier: ViewModifier {
+    let scheme: ColorScheme
+    let style: RadarThemeStyle
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+        } else {
+            content
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(MeowTheme.hairline(scheme, style: style), lineWidth: 0.7)
+                        )
+                )
+        }
     }
 }

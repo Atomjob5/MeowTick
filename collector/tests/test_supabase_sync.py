@@ -144,3 +144,43 @@ def test_watch_pool_rpc_and_backfill_dry_run(monkeypatch):
     monkeypatch.setattr(collect, "collect_prices", lambda etfs, beg="0", cap_date=None: {"588000": [["2026-11-27", 1.084]]})
     monkeypatch.setattr(collect, "backfill_share_history", lambda etfs, td, sd, existing_by_code=None: {"588000": [["2026-11-27", 1e9]]})
     assert collect.run_backfill_codes(["588000", "bad", "588000"], start_date="2026-11-20", dry_run=True) is True
+
+
+def test_clamp_start_date_and_per_etf_backfill_range(monkeypatch):
+    assert collect._clamp_start_date("2010-05-01") == "2016-01-01"
+    assert collect._clamp_start_date("2016-01-01") == "2016-01-01"
+    assert collect._clamp_start_date("2025-06-01") == "2025-06-01"
+    assert collect._clamp_start_date("invalid") == "2016-01-01"
+    assert collect._clamp_start_date(None) == "2016-01-01"
+
+    captured_begs = []
+    captured_starts = []
+
+    class _FakeWatchStore:
+        def get_watch_etfs(self):
+            return [
+                {"code": "159516", "exchange": "sz", "sync_status": "pending_backfill", "backfill_start_date": "2025-10-28"},
+                {"code": "588000", "exchange": "sh", "sync_status": "pending_backfill", "backfill_start_date": "2012-01-01"},
+            ]
+
+        def get_series_for_codes(self, codes, since_date=None):
+            return ({c: {} for c in codes}, {c: {} for c in codes})
+
+        def upsert_daily_series(self, rows):
+            return len(rows)
+
+        def call_rpc(self, name, payload=None):
+            return {"num_etfs": 2}
+
+    monkeypatch.setattr(collect, "collect_prices", lambda etfs, beg="0", cap_date=None: (captured_begs.append(beg), {r["code"]: [["2026-11-27", 1.0]] for r in etfs})[1])
+    monkeypatch.setattr(collect, "backfill_share_history", lambda etfs, td, sd, existing_by_code=None: (captured_starts.append(sd), {r["code"]: [["2026-11-27", 1e8]] for r in etfs})[1])
+
+    cnt = collect.sync_watch_pool(_FakeWatchStore(), "2026-11-27", only_pending=True)
+    assert cnt == 2
+    assert captured_starts == ["2016-01-01", "2025-10-28"]
+    assert captured_begs == ["20160101", "20251028"]
+
+    captured_starts.clear()
+    monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-27", {}))
+    assert collect.run_backfill_codes(["159516"], start_date="2014-03-01", dry_run=True) is True
+    assert captured_starts == ["2016-01-01"]

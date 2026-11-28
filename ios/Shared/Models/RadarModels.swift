@@ -599,6 +599,7 @@ public struct WatchETFItem: Codable, Sendable, Equatable, Hashable, Identifiable
     public let anomalyTags: [String]
     public let syncStatus: String
     public let syncError: String?
+    public let backfillStartDate: String?
 
     public var id: String { code }
 
@@ -617,6 +618,7 @@ public struct WatchETFItem: Codable, Sendable, Equatable, Hashable, Identifiable
         case anomalyTags = "anomaly_tags"
         case syncStatus = "sync_status"
         case syncError = "sync_error"
+        case backfillStartDate = "backfill_start_date"
     }
 
     public func asETFBrief() -> ETFBrief {
@@ -675,12 +677,14 @@ public struct WatchETFLookupResult: Codable, Sendable, Equatable {
     public let historyReady: Bool
     public let inWatchPool: Bool
     public let existingIndustry: String?
+    public let suggestedIndustry: String?
 
     enum CodingKeys: String, CodingKey {
         case code, name, exchange, close
         case historyReady = "history_ready"
         case inWatchPool = "in_watch_pool"
         case existingIndustry = "existing_industry"
+        case suggestedIndustry = "suggested_industry"
     }
 }
 
@@ -700,5 +704,174 @@ public struct WatchMutationResponse: Codable, Sendable, Equatable {
         case backfillTriggered = "backfill_triggered"
         case importedIndustries = "imported_industries"
         case importedEtfs = "imported_etfs"
+    }
+}
+
+// MARK: - 历史数据范围 & 常用 ETF 行业目录
+
+public enum WatchHistoryRange: String, CaseIterable, Identifiable, Sendable {
+    case oneMonth = "近一个月"
+    case threeMonths = "近三个月"
+    case sixMonths = "近六个月"
+    case oneYear = "近一年"
+    case threeYears = "近三年"
+    case all = "全部"
+    case custom = "自定义"
+
+    public var id: String { rawValue }
+    public var title: String { rawValue }
+
+    public static let minDateString = "2016-01-01"
+
+    public static var minDate2016: Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let comps = DateComponents(year: 2016, month: 1, day: 1)
+        return cal.date(from: comps) ?? Date(timeIntervalSince1970: 1451577600)
+    }
+
+    public func defaultDate(referenceDate: Date = Date()) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let minD = Self.minDate2016
+        let candidate: Date
+        switch self {
+        case .oneMonth:
+            candidate = cal.date(byAdding: .month, value: -1, to: referenceDate) ?? referenceDate
+        case .threeMonths:
+            candidate = cal.date(byAdding: .month, value: -3, to: referenceDate) ?? referenceDate
+        case .sixMonths:
+            candidate = cal.date(byAdding: .month, value: -6, to: referenceDate) ?? referenceDate
+        case .oneYear:
+            candidate = cal.date(byAdding: .year, value: -1, to: referenceDate) ?? referenceDate
+        case .threeYears:
+            candidate = cal.date(byAdding: .year, value: -3, to: referenceDate) ?? referenceDate
+        case .all:
+            candidate = minD
+        case .custom:
+            candidate = cal.date(byAdding: .year, value: -1, to: referenceDate) ?? minD
+        }
+        return max(candidate, minD)
+    }
+
+    public func startDateString(customDate: Date = Date(), referenceDate: Date = Date()) -> String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        df.calendar = Calendar(identifier: .gregorian)
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let rawDate: Date = switch self {
+        case .custom: max(customDate, Self.minDate2016)
+        default: defaultDate(referenceDate: referenceDate)
+        }
+        let formatted = df.string(from: rawDate)
+        return formatted < Self.minDateString ? Self.minDateString : formatted
+    }
+}
+
+public enum ETFIndustryCatalog {
+    public struct Entry: Identifiable, Hashable, Sendable {
+        public let name: String
+        public let keywords: [String]
+        public var id: String { name }
+
+        public init(name: String, keywords: [String]) {
+            self.name = name
+            self.keywords = keywords
+        }
+    }
+
+    public static let ruleEntries: [Entry] = [
+        Entry(name: "证券保险", keywords: ["券商", "证券", "保险", "非银", "金融科技", "证保"]),
+        Entry(name: "银行", keywords: ["银行"]),
+        Entry(name: "大金融", keywords: ["金融地产", "大金融", "金融"]),
+        Entry(name: "房地产", keywords: ["地产", "房地产", "REIT", "reit"]),
+        Entry(name: "债券货币", keywords: ["转债", "可转债", "国债", "政金债", "信用债", "公司债", "城投债", "短融", "国开债", "政策性金融债", "货币", "现金", "债ETF", "综合债", "地方债", "30年", "10年", "5年", "活跃债"]),
+        Entry(name: "医药生物", keywords: ["医药", "生物", "医疗", "创新药", "疫苗", "中药", "器械", "CXO", "基因", "细胞", "养老产业", "大健康", "健康"]),
+        Entry(name: "食品饮料", keywords: ["白酒", "食品", "饮料", "酒ETF", "乳业", "调味"]),
+        Entry(name: "消费", keywords: ["消费", "家电", "免税", "旅游", "零售", "美容", "商贸", "纺织", "服装", "宠物"]),
+        Entry(name: "农业", keywords: ["农业", "养殖", "畜牧", "种业", "种子", "生猪", "农牧", "乡村振兴"]),
+        Entry(name: "半导体电子", keywords: ["半导体", "半导", "芯片", "集成电路", "电子", "面板", "存储", "消费电子", "光电"]),
+        Entry(name: "计算机软件", keywords: ["计算机", "软件", "信创", "云计算", "大数据", "网络安全", "数字经济", "数据", "操作系统"]),
+        Entry(name: "人工智能", keywords: ["人工智能", "AI", "算力", "智能", "机器人", "智慧"]),
+        Entry(name: "通信", keywords: ["通信", "5G", "6G", "物联网"]),
+        Entry(name: "传媒", keywords: ["传媒", "游戏", "影视", "文化", "动漫", "元宇宙", "教育", "出版"]),
+        Entry(name: "新能源电力", keywords: ["新能源", "光伏", "电池", "锂电", "储能", "风电", "绿电", "碳中和", "氢能", "电力", "核电", "新能车", "电力设备"]),
+        Entry(name: "汽车", keywords: ["汽车", "智能车", "车ETF", "整车", "汽零"]),
+        Entry(name: "军工国防", keywords: ["军工", "国防", "航空", "航天", "兵器", "船舶"]),
+        Entry(name: "有色金属", keywords: ["有色", "黄金", "稀土", "稀有", "金属", "铜", "锂矿", "金矿"]),
+        Entry(name: "材料化工", keywords: ["化工", "化学", "新材料", "材料", "农化", "化纤"]),
+        Entry(name: "钢铁", keywords: ["钢铁", "钢ETF"]),
+        Entry(name: "煤炭", keywords: ["煤炭", "煤ETF"]),
+        Entry(name: "石油石化", keywords: ["石油", "油气", "能源化工", "石化"]),
+        Entry(name: "机械制造", keywords: ["机械", "高端装备", "工程机械", "智能制造", "工业母机", "专精特新", "先进制造", "装备"]),
+        Entry(name: "建筑建材", keywords: ["建筑", "建材", "水泥", "基建", "工程"]),
+        Entry(name: "电力设备", keywords: ["输配电", "特高压", "电网"]),
+        Entry(name: "交通运输", keywords: ["交运", "运输", "物流", "航运", "港口", "铁路", "交通"]),
+        Entry(name: "公用环保", keywords: ["环保", "水务", "公用", "燃气", "水利"]),
+        Entry(name: "红利策略", keywords: ["红利", "股息", "低波", "价值", "质量", "现金流"]),
+        Entry(name: "央国企", keywords: ["央企", "国企", "国资", "国新"]),
+        Entry(name: "区域主题", keywords: ["长三角", "粤港澳", "大湾区", "一带一路", "雄安", "自贸"]),
+    ]
+
+    public static let commodityKeywords = ["原油", "豆粕", "白银", "商品", "能源化工品"]
+    public static let overseasKeywords = [
+        "恒生", "港股", "H股", "纳斯达克", "纳指", "标普", "日经", "德国",
+        "法国", "美国", "中概", "亚太", "东南亚", "越南", "印度", "海外",
+        "沙特", "日本", "英国", "全球",
+    ]
+    public static let broadKeywords = [
+        "沪深300", "上证50", "上证180", "上证380", "上证综指", "上证指数",
+        "中证500", "中证800", "中证100", "中证1000", "中证2000", "中证A500",
+        "中证A50", "中证A100", "中证全指", "中证综指", "科创50", "科创100",
+        "科创200", "科创综指", "创业板", "深证100", "深证成指", "深证综指",
+        "MSCI", "国证2000", "国证1000", "双创", "380", "180", "100ETF",
+        "50ETF", "300ETF", "500ETF", "1000ETF", "A50", "A500", "A100",
+        "巨潮", "综指", "全指", "超大盘", "大盘", "中盘", "小盘", "价值",
+        "科创", "科创板", "300", "500", "800", "1000", "2000", "50AH",
+    ]
+
+    public static let allEntries: [Entry] =
+        [Entry(name: "宽基", keywords: broadKeywords)]
+        + ruleEntries
+        + [
+            Entry(name: "商品", keywords: commodityKeywords),
+            Entry(name: "海外QDII", keywords: overseasKeywords),
+            Entry(name: "其他主题", keywords: ["其他"]),
+        ]
+
+    public static func classify(name: String, indexName: String = "") -> String {
+        let text = "\(name) \(indexName)"
+        for entry in ruleEntries {
+            for kw in entry.keywords where text.contains(kw) {
+                return entry.name
+            }
+        }
+        for kw in commodityKeywords where text.contains(kw) {
+            return "商品"
+        }
+        for kw in overseasKeywords where text.contains(kw) {
+            return "海外QDII"
+        }
+        for kw in broadKeywords where text.contains(kw) {
+            return "宽基"
+        }
+        return "其他主题"
+    }
+
+    public static func search(query: String, extraIndustries: [String] = []) -> [Entry] {
+        var merged = allEntries
+        var seen = Set(allEntries.map(\.name))
+        for raw in extraIndustries {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+                merged.append(Entry(name: trimmed, keywords: []))
+            }
+        }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return merged }
+        return merged.filter { entry in
+            entry.name.localizedCaseInsensitiveContains(q)
+                || entry.keywords.contains { $0.localizedCaseInsensitiveContains(q) }
+        }
     }
 }

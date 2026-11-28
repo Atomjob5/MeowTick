@@ -417,8 +417,8 @@ public final class RadarStore {
         return holderPeriodsCache.filter { targetSet.contains($0.industry) }
     }
 
-    public func loadCollectorRuns() async -> [CollectorRun] {
-        if let cached = collectorRunsCache, !cached.isEmpty {
+    public func loadCollectorRuns(force: Bool = false) async -> [CollectorRun] {
+        if !force, let cached = collectorRunsCache, !cached.isEmpty {
             return cached
         }
         if SupabaseConfig.current().isConfigured,
@@ -426,7 +426,7 @@ public final class RadarStore {
             collectorRunsCache = runs
             return runs
         }
-        return snapshot.recentRuns16
+        return collectorRunsCache ?? snapshot.recentRuns16
     }
 
     // MARK: - Private Helpers
@@ -728,13 +728,44 @@ public final class WatchPoolStore {
         return try await client.lookupWatchETF(token: token, code: code)
     }
 
-    public func upsertETF(code: String, industry: String, name: String? = nil, close: Double? = nil) async throws -> WatchMutationResponse {
+    public func upsertETF(
+        code: String,
+        industry: String,
+        name: String? = nil,
+        close: Double? = nil,
+        historyStartDate: String? = nil,
+        autoBackfill: Bool = false
+    ) async throws -> WatchMutationResponse {
         let token = try requireToken()
         isMutating = true
         defer { isMutating = false }
-        let res = try await client.upsertWatchETF(token: token, code: code, industry: industry, name: name, close: close)
+        let res = try await client.upsertWatchETF(
+            token: token,
+            code: code,
+            industry: industry,
+            name: name,
+            close: close,
+            historyStartDate: historyStartDate,
+            autoBackfill: autoBackfill
+        )
         await refresh()
         return res
+    }
+
+    public func triggerSync(
+        mode: String = "daily",
+        codes: [String] = [],
+        startDate: String? = nil
+    ) async throws -> WatchMutationResponse {
+        let token = try requireToken()
+        isMutating = true
+        defer { isMutating = false }
+        return try await client.triggerWatchSync(
+            token: token,
+            mode: mode,
+            codes: codes,
+            startDate: startDate
+        )
     }
 
     public func deleteETF(code: String) async throws {

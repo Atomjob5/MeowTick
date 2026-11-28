@@ -15,7 +15,7 @@ on:
         default: daily
         options: [daily, init, backfill_codes]
       start:
-        description: "init 模式的起始日 YYYY-MM-DD（留空用默认 2016-01-01）"
+        description: "起始日 YYYY-MM-DD（init / backfill_codes 模式可用，最早 2016-01-01）"
         required: false
         default: ""
       codes:
@@ -57,7 +57,11 @@ jobs:
               python collector/init.py
             fi
           elif [ "${{ github.event.inputs.mode }}" = "backfill_codes" ]; then
-            python collector/daily.py --backfill-codes "${{ github.event.inputs.codes }}"
+            if [ -n "${{ github.event.inputs.start }}" ]; then
+              python collector/daily.py --backfill-codes "${{ github.event.inputs.codes }}" --start "${{ github.event.inputs.start }}"
+            else
+              python collector/daily.py --backfill-codes "${{ github.event.inputs.codes }}"
+            fi
           else
             python collector/daily.py $STRICT
           fi

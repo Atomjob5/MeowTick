@@ -250,18 +250,43 @@ public actor SupabaseClient {
         code: String,
         industry: String,
         name: String? = nil,
-        close: Double? = nil
+        close: Double? = nil,
+        historyStartDate: String? = nil,
+        autoBackfill: Bool = false
     ) async throws -> WatchMutationResponse {
         var payload: [String: Any] = [
             "action": "upsert_etf",
             "code": code,
             "industry": industry,
+            "auto_backfill": autoBackfill,
         ]
         if let name, !name.isEmpty {
             payload["name"] = name
         }
         if let close {
             payload["close"] = close
+        }
+        if let historyStartDate, !historyStartDate.isEmpty {
+            payload["history_start_date"] = historyStartDate
+        }
+        return try await callWatchPoolFunction(token: token, payload: payload)
+    }
+
+    public func triggerWatchSync(
+        token: String,
+        mode: String = "daily",
+        codes: [String] = [],
+        startDate: String? = nil
+    ) async throws -> WatchMutationResponse {
+        var payload: [String: Any] = [
+            "action": "trigger_sync",
+            "mode": mode,
+        ]
+        if !codes.isEmpty {
+            payload["codes"] = codes
+        }
+        if let startDate, !startDate.isEmpty {
+            payload["start"] = startDate
         }
         return try await callWatchPoolFunction(token: token, payload: payload)
     }

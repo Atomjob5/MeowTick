@@ -91,4 +91,24 @@ struct MeowTickSharedTests {
         #expect(afterClear == nil)
         try? FileManager.default.removeItem(at: tmp)
     }
+
+    @Test("ETFIndustryCatalog classifies abbreviations and searches keywords")
+    func industryCatalogAndHistoryRange() {
+        #expect(ETFIndustryCatalog.classify(name: "半导设备") == "半导体电子")
+        #expect(ETFIndustryCatalog.classify(name: "中证500ETF") == "宽基")
+        #expect(ETFIndustryCatalog.classify(name: "恒生科技ETF") == "海外QDII")
+
+        let hits = ETFIndustryCatalog.search(query: "芯片")
+        #expect(hits.contains { $0.name == "半导体电子" })
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let ref = cal.date(from: DateComponents(year: 2026, month: 11, day: 28))!
+        let early = cal.date(from: DateComponents(year: 2012, month: 5, day: 1))!
+
+        #expect(WatchHistoryRange.oneMonth.startDateString(referenceDate: ref) == "2026-10-28")
+        #expect(WatchHistoryRange.oneYear.startDateString(referenceDate: ref) == "2025-11-28")
+        #expect(WatchHistoryRange.all.startDateString(referenceDate: ref) == "2016-01-01")
+        #expect(WatchHistoryRange.custom.startDateString(customDate: early, referenceDate: ref) == "2016-01-01")
+    }
 }

@@ -978,6 +978,19 @@ def run_daily(no_report_check=False, dry_run=False):
     return True
 
 
+def _clamp_start_date(raw_date):
+    """校验回填起始日（YYYY-MM-DD），缺失或早于默认起始日（2016-01-01）时统一钳制。"""
+    default_start = C.DEFAULT_START_DATE
+    if not raw_date:
+        return default_start
+    s = str(raw_date).strip()[:10]
+    try:
+        datetime.strptime(s, "%Y-%m-%d")
+    except ValueError:
+        return default_start
+    return default_start if s < default_start else s
+
+
 def sync_watch_pool(store, trade_date, master=None, only_pending=False):
     """同步公用 etf_daily_series 中的 ETF 关注池标的，并触发 Postgres 重算汇总。"""
     watch_rows = store.get_watch_etfs()
@@ -1004,7 +1017,12 @@ def sync_watch_pool(store, trade_date, master=None, only_pending=False):
         for r in target_rows if r["code"] not in pending_codes
     ]
     pending_recs = [
-        {"code": r["code"], "exchange": r.get("exchange") or S.exchange_prefix(r["code"]), "nt_amount": 0.0}
+        {
+            "code": r["code"],
+            "exchange": r.get("exchange") or S.exchange_prefix(r["code"]),
+            "nt_amount": 0.0,
+            "backfill_start_date": _clamp_start_date(r.get("backfill_start_date")),
+        }
         for r in target_rows if r["code"] in pending_codes
     ]
 
@@ -1020,9 +1038,12 @@ def sync_watch_pool(store, trade_date, master=None, only_pending=False):
         new_prices.update(collect_prices(normal_recs, beg=beg_recent, cap_date=trade_date))
         new_shares.update(backfill_share_history(normal_recs, trade_date, recent_start, existing_by_code=existing_by_code))
     if pending_recs:
-        beg_full = C.DEFAULT_START_DATE.replace("-", "")
-        new_prices.update(collect_prices(pending_recs, beg=beg_full, cap_date=trade_date))
-        new_shares.update(backfill_share_history(pending_recs, trade_date, C.DEFAULT_START_DATE, existing_by_code=existing_by_code))
+        by_start = {}
+        for rec in pending_recs:
+            by_start.setdefault(rec["backfill_start_date"], []).append(rec)
+        for sd, group_recs in sorted(by_start.items()):
+            new_prices.update(collect_prices(group_recs, beg=sd.replace("-", ""), cap_date=trade_date))
+            new_shares.update(backfill_share_history(group_recs, trade_date, sd, existing_by_code=existing_by_code))
 
     for c in codes:
         if c in master and master[c].get("share") is not None:
@@ -1069,18 +1090,37 @@ def run_backfill_codes(codes, start_date=None, dry_run=False):
     if not trade_date:
         trade_date = (datetime.now(CN_TZ).date() - timedelta(days=1)).strftime("%Y-%m-%d")
 
-    start_date = start_date or C.DEFAULT_START_DATE
-    beg = start_date.replace("-", "")
+    watch_start_map = {}
+    if not start_date:
+        try:
+            for row in store.get_watch_etfs():
+                c = row.get("code")
+                if c:
+                    watch_start_map[c] = _clamp_start_date(row.get("backfill_start_date"))
+        except Exception as exc:  # noqa
+            log.warning("读取 watch_etfs 回填起始日失败，回退默认起始日：%s", exc)
+
     recs = [
-        {"code": c, "exchange": S.exchange_prefix(c), "nt_amount": 0.0}
+        {
+            "code": c,
+            "exchange": S.exchange_prefix(c),
+            "nt_amount": 0.0,
+            "backfill_start_date": _clamp_start_date(start_date) if start_date else watch_start_map.get(c, C.DEFAULT_START_DATE),
+        }
         for c in clean_codes
     ]
 
     old_prices, old_shares = store.get_series_for_codes(clean_codes)
     existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
 
-    new_prices = collect_prices(recs, beg=beg, cap_date=trade_date)
-    new_shares = backfill_share_history(recs, trade_date, start_date, existing_by_code=existing_by_code)
+    new_prices = {}
+    new_shares = {}
+    by_start = {}
+    for rec in recs:
+        by_start.setdefault(rec["backfill_start_date"], []).append(rec)
+    for sd, group_recs in sorted(by_start.items()):
+        new_prices.update(collect_prices(group_recs, beg=sd.replace("-", ""), cap_date=trade_date))
+        new_shares.update(backfill_share_history(group_recs, trade_date, sd, existing_by_code=existing_by_code))
 
     if sse_date and sse_map:
         for c in clean_codes:

@@ -52,12 +52,16 @@ CREATE TABLE IF NOT EXISTS public.watch_etfs (
     sync_status TEXT NOT NULL DEFAULT 'synced'
         CHECK (sync_status IN ('synced', 'pending_backfill', 'error')),
     sync_error TEXT,
+    backfill_start_date DATE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_watch_etfs_industry
     ON public.watch_etfs (industry);
+
+ALTER TABLE public.watch_etfs
+    ADD COLUMN IF NOT EXISTS backfill_start_date DATE;
 
 CREATE TABLE IF NOT EXISTS public.watch_industry_daily_trends (
     industry TEXT NOT NULL REFERENCES public.watch_industries(industry)
@@ -280,7 +284,7 @@ BEGIN
     WHERE w.code = ef.code;
 
     -- 4.2 Rebuild watch_industry_daily_trends (MIN_DAILY_POINTS >= 5 per ETF)
-    DELETE FROM public.watch_industry_daily_trends;
+    DELETE FROM public.watch_industry_daily_trends WHERE TRUE;
 
     WITH code_counts AS (
         SELECT

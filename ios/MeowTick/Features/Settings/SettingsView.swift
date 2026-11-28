@@ -471,44 +471,8 @@ struct WatchIndustryManageView: View {
             }
 
             Section {
-                HStack(spacing: 10) {
-                    Button {
-                        showCreateSheet = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "plus")
-                            Text("单笔新建")
-                        }
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(MeowTheme.bgSurface(scheme, style: themeStyle)))
-                    }
-                    .buttonStyle(AiryPressButtonStyle())
-
-                    Button {
-                        showImportSheet = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "square.and.arrow.down")
-                            Text("从国家队导入")
-                        }
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(MeowTheme.accent(scheme, style: themeStyle)))
-                    }
-                    .buttonStyle(AiryPressButtonStyle())
-                }
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                .listRowBackground(Color.clear)
-            }
-
-            Section {
                 if watchStore.snapshot.industries.isEmpty {
-                    Text("暂无关注行业，请点击上方「单笔新建」或「从国家队导入」。")
+                    Text("暂无关注行业，请点击右上角「+」新增或从国家队导入。")
                         .font(.system(size: 13))
                         .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
                         .listRowBackground(MeowTheme.bgSurface(scheme, style: themeStyle))
@@ -539,8 +503,6 @@ struct WatchIndustryManageView: View {
                     }
                     .onMove(perform: handleMove)
                 }
-            } header: {
-                Text("全部关注行业（点击改名 · 拖拽排序 · 左滑删除）")
             }
         }
         .scrollContentBackground(.hidden)
@@ -550,7 +512,23 @@ struct WatchIndustryManageView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                EditButton()
+                Menu {
+                    Button {
+                        showCreateSheet = true
+                    } label: {
+                        Label("新增行业", systemImage: "plus.circle")
+                    }
+                    Button {
+                        showImportSheet = true
+                    } label: {
+                        Label("从国家队导入", systemImage: "square.and.arrow.down")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                }
+                .accessibilityLabel("新增或导入行业")
             }
         }
         .refreshable {
@@ -607,6 +585,7 @@ struct WatchIndustryManageView: View {
 
 private struct EditWatchIndustrySheet: View {
     @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(RadarStore.self) private var radarStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
@@ -616,18 +595,133 @@ private struct EditWatchIndustrySheet: View {
     @State private var isSaving = false
     @State private var errorText: String?
 
+    private var existingNames: Set<String> {
+        Set(watchStore.snapshot.industries.map(\.industry))
+    }
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var searchResults: [ETFIndustryCatalog.Entry] {
+        ETFIndustryCatalog.search(
+            query: name,
+            extraIndustries: radarStore.snapshot.industries.map(\.industry)
+        )
+    }
+
+    private var canQuickCreateCustom: Bool {
+        !trimmedName.isEmpty
+            && !existingNames.contains(trimmedName)
+            && !searchResults.contains { $0.name == trimmedName }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section("行业名称") {
-                    TextField("例如：半导体芯片、红利低波", text: $name)
-                }
+                if existing == nil {
+                    Section("搜索或输入行业名称") {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                            TextField("搜索如：半导体、红利、人工智能", text: $name)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            if !name.isEmpty {
+                                Button {
+                                    name = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
 
-                if let errorText {
-                    Section {
-                        Text(errorText)
-                            .font(.system(size: 13))
-                            .foregroundStyle(MeowTheme.coral(scheme))
+                    if let errorText {
+                        Section {
+                            Text(errorText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(MeowTheme.coral(scheme))
+                        }
+                    }
+
+                    if canQuickCreateCustom {
+                        Section {
+                            Button {
+                                Task { await save(industryName: trimmedName) }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "plus.circle.fill")
+                                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                                    Text("新建自定义行业「\(trimmedName)」")
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                        .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+                                    Spacer()
+                                }
+                            }
+                            .disabled(isSaving)
+                        }
+                    }
+
+                    Section("常用 ETF 行业（点击快速添加）") {
+                        if searchResults.isEmpty {
+                            Text("未匹配到预设行业，可点击上方或右上角直接新建「\(trimmedName)」。")
+                                .font(.system(size: 13))
+                                .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                        } else {
+                            ForEach(searchResults) { entry in
+                                let alreadyAdded = existingNames.contains(entry.name)
+                                Button {
+                                    guard !alreadyAdded else { return }
+                                    Task { await save(industryName: entry.name) }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        IndustryIconBadge(industry: entry.name, size: 28)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.name)
+                                                .font(.system(size: 14.5, weight: .medium))
+                                                .foregroundStyle(alreadyAdded ? MeowTheme.ink3(scheme, style: themeStyle) : MeowTheme.ink1(scheme, style: themeStyle))
+                                            if !entry.keywords.isEmpty {
+                                                Text(entry.keywords.prefix(3).joined(separator: " · "))
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        Spacer()
+                                        if alreadyAdded {
+                                            Text("已添加")
+                                                .font(.system(size: 11.5, weight: .medium))
+                                                .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                                        } else {
+                                            Text("添加")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 4)
+                                                .background(Capsule().fill(MeowTheme.accentBg(scheme, style: themeStyle)))
+                                        }
+                                    }
+                                }
+                                .disabled(alreadyAdded || isSaving)
+                            }
+                        }
+                    }
+                } else {
+                    Section("行业名称") {
+                        TextField("例如：半导体芯片、红利低波", text: $name)
+                    }
+
+                    if let errorText {
+                        Section {
+                            Text(errorText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(MeowTheme.coral(scheme))
+                        }
                     }
                 }
             }
@@ -639,9 +733,9 @@ private struct EditWatchIndustrySheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSaving ? "保存中..." : "保存") {
-                        Task { await save() }
+                        Task { await save(industryName: trimmedName) }
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+                    .disabled(trimmedName.isEmpty || isSaving || (existing == nil && existingNames.contains(trimmedName)))
                     .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                 }
             }
@@ -653,8 +747,8 @@ private struct EditWatchIndustrySheet: View {
         }
     }
 
-    private func save() async {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func save(industryName: String) async {
+        let trimmed = industryName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         isSaving = true
         errorText = nil
@@ -1069,7 +1163,7 @@ struct WatchETFManageView: View {
     private func syncBadge(for status: String) -> some View {
         switch status {
         case "pending_backfill":
-            Text("历史同步中…")
+            Text("待同步")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                 .padding(.horizontal, 7)
@@ -1167,6 +1261,12 @@ private struct ReassignWatchETFSheet: View {
     }
 }
 
+private struct PendingETFBackfillPrompt: Equatable {
+    let code: String
+    let name: String
+    let startDate: String
+}
+
 private struct AddWatchETFSheet: View {
     @Environment(WatchPoolStore.self) private var watchStore
     @Environment(\.dismiss) private var dismiss
@@ -1175,13 +1275,31 @@ private struct AddWatchETFSheet: View {
 
     @State private var codeInput = ""
     @State private var selectedIndustry = ""
+    @State private var matchedIndustry: String?
     @State private var lookupResult: WatchETFLookupResult?
     @State private var isLookingUp = false
     @State private var isSubmitting = false
+    @State private var isCreatingMatchedIndustry = false
+    @State private var isTriggeringSync = false
     @State private var lookupError: String?
+    @State private var historyRange: WatchHistoryRange = .oneYear
+    @State private var customStartDate: Date = WatchHistoryRange.oneYear.defaultDate()
+    @State private var pendingSyncPrompt: PendingETFBackfillPrompt?
+
+    private var selectedStartDateString: String {
+        historyRange.startDateString(customDate: customStartDate)
+    }
+
+    private var unconfiguredMatchedIndustry: String? {
+        guard let matched = matchedIndustry?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !matched.isEmpty else { return nil }
+        let exists = watchStore.snapshot.industries.contains { $0.industry == matched }
+        return exists ? nil : matched
+    }
 
     var body: some View {
         let columns = [GridItem(.adaptive(minimum: 94), spacing: 8)]
+        let rangeColumns = [GridItem(.adaptive(minimum: 82), spacing: 8)]
 
         NavigationStack {
             ScrollView {
@@ -1204,6 +1322,7 @@ private struct AddWatchETFSheet: View {
                                     Task { await performLookup(code: digits) }
                                 } else {
                                     lookupResult = nil
+                                    matchedIndustry = nil
                                     lookupError = nil
                                 }
                             }
@@ -1260,7 +1379,16 @@ private struct AddWatchETFSheet: View {
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(MeowTheme.accentBg(scheme, style: themeStyle)))
 
-                                Text(result.historyReady ? "库内已有历史 · 保存即刻生效" : "库外新标的 · 保存后自动触发约 20 秒历史回填")
+                                if let matched = matchedIndustry {
+                                    Text("匹配：\(matched)")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(MeowTheme.bgSurfaceSoft(scheme, style: themeStyle)))
+                                }
+
+                                Text(result.historyReady ? "库内已有历史" : "库外新标的")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(result.historyReady ? MeowTheme.pine(scheme) : MeowTheme.accent(scheme, style: themeStyle))
                             }
@@ -1313,12 +1441,73 @@ private struct AddWatchETFSheet: View {
                         }
                     }
 
+                    HStack {
+                        Text("历史数据范围")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                        Spacer()
+                        Text("\(selectedStartDateString) 起")
+                            .meowNumeric(12, weight: .semibold)
+                            .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                    }
+                    .padding(.top, 2)
+
+                    LazyVGrid(columns: rangeColumns, alignment: .leading, spacing: 8) {
+                        ForEach(WatchHistoryRange.allCases) { option in
+                            let isSelected = historyRange == option
+                            Button {
+                                historyRange = option
+                                if option != .custom {
+                                    customStartDate = option.defaultDate()
+                                }
+                            } label: {
+                                Text(option.title)
+                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .foregroundStyle(isSelected ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink1(scheme, style: themeStyle))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(isSelected ? MeowTheme.accentBg(scheme, style: themeStyle) : MeowTheme.bgSurface(scheme, style: themeStyle))
+                                            .overlay(
+                                                Capsule(style: .continuous)
+                                                    .stroke(isSelected ? MeowTheme.accent(scheme, style: themeStyle).opacity(0.45) : MeowTheme.hairline(scheme, style: themeStyle), lineWidth: 0.9)
+                                            )
+                                    )
+                            }
+                            .buttonStyle(AiryPressButtonStyle())
+                        }
+                    }
+
+                    if historyRange == .custom {
+                        VStack(alignment: .leading, spacing: 6) {
+                            DatePicker(
+                                "起始日期",
+                                selection: $customStartDate,
+                                in: WatchHistoryRange.minDate2016...Date(),
+                                displayedComponents: .date
+                            )
+                            .font(.system(size: 13.5, weight: .medium))
+                            .tint(MeowTheme.accent(scheme, style: themeStyle))
+
+                            Text("最早仅支持选择到 2016-01-01")
+                                .font(.system(size: 11))
+                                .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .airyCard(cornerRadius: 14)
+                    }
+
                     Button {
                         Task { await submitAdd() }
                     } label: {
                         HStack {
                             Spacer()
-                            if isSubmitting {
+                            if isSubmitting || isTriggeringSync {
                                 ProgressView()
                                     .tint(.white)
                             } else {
@@ -1335,7 +1524,7 @@ private struct AddWatchETFSheet: View {
                         )
                     }
                     .buttonStyle(AiryPressButtonStyle())
-                    .disabled(lookupResult == nil || selectedIndustry.isEmpty || isSubmitting)
+                    .disabled(lookupResult == nil || selectedIndustry.isEmpty || isSubmitting || isTriggeringSync)
                     .padding(.top, 6)
                 }
                 .padding(.horizontal, 20)
@@ -1343,6 +1532,33 @@ private struct AddWatchETFSheet: View {
                 .padding(.bottom, 24)
             }
             .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
+            .safeAreaInset(edge: .bottom) {
+                if unconfiguredMatchedIndustry != nil {
+                    Button {
+                        if let missing = unconfiguredMatchedIndustry {
+                            Task { await quickCreateMatchedIndustry(missing) }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isCreatingMatchedIndustry {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
+                            Text("还没有配置该行业？")
+                                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                            Text("点击立刻新建")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                        }
+                        .font(.system(size: 12.5))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(.ultraThinMaterial)
+                    }
+                    .buttonStyle(AiryPressButtonStyle())
+                    .disabled(isCreatingMatchedIndustry)
+                }
+            }
             .navigationTitle("单笔添加关注 ETF")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1355,6 +1571,24 @@ private struct AddWatchETFSheet: View {
                     selectedIndustry = watchStore.snapshot.industries.first?.industry ?? ""
                 }
             }
+            .alert(
+                "已添加到关注池",
+                isPresented: Binding(
+                    get: { pendingSyncPrompt != nil },
+                    set: { if !$0 { pendingSyncPrompt = nil } }
+                ),
+                presenting: pendingSyncPrompt
+            ) { prompt in
+                Button("等下一轮自动同步", role: .cancel) {
+                    pendingSyncPrompt = nil
+                    dismiss()
+                }
+                Button("立即同步") {
+                    Task { await triggerSyncNow(prompt) }
+                }
+            } message: { prompt in
+                Text("「\(prompt.name)」已加入「\(selectedIndustry)」（历史范围 \(prompt.startDate) 起）。GitHub Actions 每月有调用次数限制，是否立即同步数据？")
+            }
         }
     }
 
@@ -1366,11 +1600,28 @@ private struct AddWatchETFSheet: View {
         do {
             let res = try await watchStore.lookupETF(code: code)
             lookupResult = res
-            if let existingInd = res.existingIndustry, !existingInd.isEmpty {
-                selectedIndustry = existingInd
+            let suggested = res.existingIndustry
+                ?? res.suggestedIndustry
+                ?? ETFIndustryCatalog.classify(name: res.name)
+            matchedIndustry = suggested
+            if watchStore.snapshot.industries.contains(where: { $0.industry == suggested }) {
+                selectedIndustry = suggested
             }
         } catch {
             lookupResult = nil
+            matchedIndustry = nil
+            lookupError = error.localizedDescription
+        }
+    }
+
+    private func quickCreateMatchedIndustry(_ industry: String) async {
+        isCreatingMatchedIndustry = true
+        lookupError = nil
+        defer { isCreatingMatchedIndustry = false }
+        do {
+            try await watchStore.upsertIndustry(industry: industry)
+            selectedIndustry = industry
+        } catch {
             lookupError = error.localizedDescription
         }
     }
@@ -1380,16 +1631,45 @@ private struct AddWatchETFSheet: View {
         isSubmitting = true
         lookupError = nil
         defer { isSubmitting = false }
+        let startDate = selectedStartDateString
         do {
-            _ = try await watchStore.upsertETF(
+            let res = try await watchStore.upsertETF(
                 code: result.code,
                 industry: selectedIndustry,
                 name: result.name,
-                close: result.close
+                close: result.close,
+                historyStartDate: startDate,
+                autoBackfill: false
             )
-            dismiss()
+            if res.syncStatus == "pending_backfill" || !result.historyReady {
+                pendingSyncPrompt = PendingETFBackfillPrompt(
+                    code: result.code,
+                    name: result.name,
+                    startDate: startDate
+                )
+            } else {
+                dismiss()
+            }
         } catch {
             lookupError = error.localizedDescription
+        }
+    }
+
+    private func triggerSyncNow(_ prompt: PendingETFBackfillPrompt) async {
+        isTriggeringSync = true
+        lookupError = nil
+        defer { isTriggeringSync = false }
+        do {
+            _ = try await watchStore.triggerSync(
+                mode: "backfill_codes",
+                codes: [prompt.code],
+                startDate: prompt.startDate
+            )
+            pendingSyncPrompt = nil
+            dismiss()
+        } catch {
+            pendingSyncPrompt = nil
+            lookupError = "已保存关注 ETF，但触发同步失败：\(error.localizedDescription)"
         }
     }
 }

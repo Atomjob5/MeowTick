@@ -84,6 +84,8 @@ class AdminRestClient {
   }
 }
 
+const MIN_HISTORY_START_DATE = "2016-01-01";
+
 function inferExchange(code: string): "sh" | "sz" {
   return code.startsWith("15") || code.startsWith("16") ? "sz" : "sh";
 }
@@ -92,6 +94,84 @@ function validateCode(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const code = raw.trim();
   return /^\d{6}$/.test(code) ? code : null;
+}
+
+function normalizeStartDate(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  return s < MIN_HISTORY_START_DATE ? MIN_HISTORY_START_DATE : s;
+}
+
+const INDUSTRY_RULES: Array<[string, string[]]> = [
+  ["证券保险", ["券商", "证券", "保险", "非银", "金融科技", "证保"]],
+  ["银行", ["银行"]],
+  ["大金融", ["金融地产", "大金融", "金融"]],
+  ["房地产", ["地产", "房地产", "REIT", "reit"]],
+  ["债券货币", ["转债", "可转债", "国债", "政金债", "信用债", "公司债", "城投债", "短融", "国开债", "政策性金融债", "货币", "现金", "债ETF", "综合债", "地方债", "30年", "10年", "5年", "活跃债"]],
+  ["医药生物", ["医药", "生物", "医疗", "创新药", "疫苗", "中药", "器械", "CXO", "基因", "细胞", "养老产业", "大健康", "健康"]],
+  ["食品饮料", ["白酒", "食品", "饮料", "酒ETF", "乳业", "调味"]],
+  ["消费", ["消费", "家电", "免税", "旅游", "零售", "美容", "商贸", "纺织", "服装", "宠物"]],
+  ["农业", ["农业", "养殖", "畜牧", "种业", "种子", "生猪", "农牧", "乡村振兴"]],
+  ["半导体电子", ["半导体", "半导", "芯片", "集成电路", "电子", "面板", "存储", "消费电子", "光电"]],
+  ["计算机软件", ["计算机", "软件", "信创", "云计算", "大数据", "网络安全", "数字经济", "数据", "操作系统"]],
+  ["人工智能", ["人工智能", "AI", "算力", "智能", "机器人", "智慧"]],
+  ["通信", ["通信", "5G", "6G", "物联网"]],
+  ["传媒", ["传媒", "游戏", "影视", "文化", "动漫", "元宇宙", "教育", "出版"]],
+  ["新能源电力", ["新能源", "光伏", "电池", "锂电", "储能", "风电", "绿电", "碳中和", "氢能", "电力", "核电", "新能车", "电力设备"]],
+  ["汽车", ["汽车", "智能车", "车ETF", "整车", "汽零"]],
+  ["军工国防", ["军工", "国防", "航空", "航天", "兵器", "船舶"]],
+  ["有色金属", ["有色", "黄金", "稀土", "稀有", "金属", "铜", "锂矿", "金矿"]],
+  ["材料化工", ["化工", "化学", "新材料", "材料", "农化", "化纤"]],
+  ["钢铁", ["钢铁", "钢ETF"]],
+  ["煤炭", ["煤炭", "煤ETF"]],
+  ["石油石化", ["石油", "油气", "能源化工", "石化"]],
+  ["机械制造", ["机械", "高端装备", "工程机械", "智能制造", "工业母机", "专精特新", "先进制造", "装备"]],
+  ["建筑建材", ["建筑", "建材", "水泥", "基建", "工程"]],
+  ["电力设备", ["输配电", "特高压", "电网"]],
+  ["交通运输", ["交运", "运输", "物流", "航运", "港口", "铁路", "交通"]],
+  ["公用环保", ["环保", "水务", "公用", "燃气", "水利"]],
+  ["红利策略", ["红利", "股息", "低波", "价值", "质量", "现金流"]],
+  ["央国企", ["央企", "国企", "国资", "国新"]],
+  ["区域主题", ["长三角", "粤港澳", "大湾区", "一带一路", "雄安", "自贸"]],
+];
+
+const BROAD_KEYWORDS = [
+  "沪深300", "上证50", "上证180", "上证380", "上证综指", "上证指数",
+  "中证500", "中证800", "中证100", "中证1000", "中证2000", "中证A500",
+  "中证A50", "中证A100", "中证全指", "中证综指", "科创50", "科创100",
+  "科创200", "科创综指", "创业板", "深证100", "深证成指", "深证综指",
+  "MSCI", "国证2000", "国证1000", "双创", "380", "180", "100ETF",
+  "50ETF", "300ETF", "500ETF", "1000ETF", "A50", "A500", "A100",
+  "巨潮", "综指", "全指", "超大盘", "大盘", "中盘", "小盘", "价值",
+  "科创", "科创板", "300", "500", "800", "1000", "2000", "50AH",
+];
+
+const OVERSEAS_KEYWORDS = [
+  "恒生", "港股", "H股", "纳斯达克", "纳指", "标普", "日经", "德国",
+  "法国", "美国", "中概", "亚太", "东南亚", "越南", "印度", "海外",
+  "沙特", "日本", "英国", "全球",
+];
+
+const COMMODITY_KEYWORDS = ["原油", "豆粕", "白银", "商品", "能源化工品"];
+
+function classifyETFIndustry(name: string, indexName = ""): string {
+  const text = `${name} ${indexName}`;
+  for (const [industry, kws] of INDUSTRY_RULES) {
+    for (const kw of kws) {
+      if (text.includes(kw)) return industry;
+    }
+  }
+  for (const kw of COMMODITY_KEYWORDS) {
+    if (text.includes(kw)) return "商品";
+  }
+  for (const kw of OVERSEAS_KEYWORDS) {
+    if (text.includes(kw)) return "海外QDII";
+  }
+  for (const kw of BROAD_KEYWORDS) {
+    if (text.includes(kw)) return "宽基";
+  }
+  return "其他主题";
 }
 
 async function fetchExternalETFQuote(
@@ -159,10 +239,26 @@ async function fetchExternalETFQuote(
   return null;
 }
 
-async function triggerGitHubBackfill(code: string): Promise<boolean> {
+async function triggerGitHubWorkflow(params: {
+  mode: "daily" | "backfill_codes";
+  codes?: string;
+  start?: string | null;
+}): Promise<{ ok: boolean; status?: number; error?: string }> {
   const pat = (Deno.env.get("GITHUB_PAT") ?? "").trim();
   const repo = (Deno.env.get("GITHUB_REPO") ?? "").trim();
-  if (!pat || !repo) return false;
+  if (!pat || !repo) {
+    return {
+      ok: false,
+      error: "服务端未配置 GITHUB_PAT 或 GITHUB_REPO Secret",
+    };
+  }
+  const inputs: Record<string, string> = { mode: params.mode };
+  if (params.codes) {
+    inputs.codes = params.codes;
+  }
+  if (params.start) {
+    inputs.start = params.start;
+  }
   try {
     const resp = await fetch(
       `https://api.github.com/repos/${repo}/actions/workflows/collect.yml/dispatches`,
@@ -176,16 +272,24 @@ async function triggerGitHubBackfill(code: string): Promise<boolean> {
         },
         body: JSON.stringify({
           ref: "main",
-          inputs: {
-            mode: "backfill_codes",
-            codes: code,
-          },
+          inputs,
         }),
       },
     );
-    return resp.status === 204 || resp.ok;
-  } catch {
-    return false;
+    if (resp.status === 204 || resp.ok) {
+      return { ok: true, status: resp.status };
+    }
+    const bodyText = (await resp.text()).slice(0, 240);
+    console.error("GitHub workflow dispatch failed:", resp.status, bodyText);
+    return {
+      ok: false,
+      status: resp.status,
+      error: `GitHub Actions 返回 HTTP ${resp.status}: ${bodyText || "触发失败"}`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "网络请求失败";
+    console.error("GitHub workflow dispatch error:", msg);
+    return { ok: false, error: msg };
   }
 }
 
@@ -463,6 +567,7 @@ Deno.serve(async (req: Request) => {
             history_ready: true,
             in_watch_pool: Boolean(watch),
             existing_industry: watch?.industry ?? null,
+            suggested_industry: nt.industry || classifyETFIndustry(nt.name),
           });
         }
 
@@ -482,6 +587,7 @@ Deno.serve(async (req: Request) => {
           history_ready: historyReady,
           in_watch_pool: Boolean(watch),
           existing_industry: watch?.industry ?? null,
+          suggested_industry: classifyETFIndustry(live.name),
         });
       }
 
@@ -489,6 +595,8 @@ Deno.serve(async (req: Request) => {
         const code = validateCode(payload.code);
         const industry = String(payload.industry ?? "").trim();
         let name = typeof payload.name === "string" ? payload.name.trim() : "";
+        const historyStartDate = normalizeStartDate(payload.history_start_date);
+        const autoBackfill = payload.auto_backfill === true;
         if (!code || !industry) {
           return jsonResponse({ error: "ETF 代码和所属行业均不能为空" }, 400);
         }
@@ -522,25 +630,35 @@ Deno.serve(async (req: Request) => {
         );
         const hasSeries = (seriesCheck?.length ?? 0) > 0;
 
+        const upsertRow: Record<string, unknown> = {
+          code,
+          name,
+          exchange,
+          industry,
+          close,
+          sync_status: hasSeries ? "synced" : "pending_backfill",
+          sync_error: null,
+        };
+        if (historyStartDate) {
+          upsertRow.backfill_start_date = historyStartDate;
+        }
+
         await db.request(
           "POST",
           "/watch_etfs?on_conflict=code",
-          [{
-            code,
-            name,
-            exchange,
-            industry,
-            close,
-            sync_status: hasSeries ? "synced" : "pending_backfill",
-            sync_error: null,
-          }],
+          [upsertRow],
           "resolution=merge-duplicates,return=minimal",
         );
 
         const stats = await db.recompute();
         let backfillTriggered = false;
-        if (!hasSeries) {
-          backfillTriggered = await triggerGitHubBackfill(code);
+        if (!hasSeries && autoBackfill) {
+          const dispatch = await triggerGitHubWorkflow({
+            mode: "backfill_codes",
+            codes: code,
+            start: historyStartDate,
+          });
+          backfillTriggered = dispatch.ok;
         }
 
         return jsonResponse({
@@ -550,7 +668,38 @@ Deno.serve(async (req: Request) => {
           industry,
           sync_status: hasSeries ? "synced" : "pending_backfill",
           backfill_triggered: backfillTriggered,
+          backfill_start_date: historyStartDate,
           stats,
+        });
+      }
+
+      case "trigger_sync": {
+        const mode = payload.mode === "backfill_codes" ? "backfill_codes" : "daily";
+        const start = normalizeStartDate(payload.start);
+        const rawCodes = Array.isArray(payload.codes)
+          ? payload.codes
+          : (typeof payload.codes === "string" ? payload.codes.split(",") : []);
+        const validCodes = Array.from(
+          new Set(rawCodes.map((c) => validateCode(c)).filter((c): c is string => Boolean(c))),
+        );
+        if (mode === "backfill_codes" && validCodes.length === 0) {
+          return jsonResponse({ error: "缺少有效的 ETF 代码" }, 400);
+        }
+        const codesStr = validCodes.join(",");
+        const dispatch = await triggerGitHubWorkflow({
+          mode,
+          codes: codesStr || undefined,
+          start,
+        });
+        if (!dispatch.ok) {
+          return jsonResponse({ error: dispatch.error ?? "触发 GitHub Actions 失败" }, 502);
+        }
+        return jsonResponse({
+          ok: true,
+          backfill_triggered: true,
+          mode,
+          codes: codesStr || null,
+          start,
         });
       }
 
