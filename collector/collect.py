@@ -895,6 +895,10 @@ def run_daily(no_report_check=False, dry_run=False):
 
     if str(old_meta.get("trade_date")) == str(trade_date):
         log.info("行情日 %s 已是最新、无新增 → 短路并写入保活心跳", trade_date)
+        try:
+            sync_watch_pool(store, trade_date, master, only_pending=True)
+        except Exception as exc:  # noqa
+            log.warning("关注池待回填检查失败：%s", exc)
         RUN["stats"]["no_new_trading_day"] = True
         RUN["stats"]["already_latest"] = True
         _record_run(
@@ -960,11 +964,146 @@ def run_daily(no_report_check=False, dry_run=False):
         industry_ts, old_meta.get("holder_periods") or [], existing_id_map=id_map,
     )
     store.sync_full_snapshot(meta_row, industry_rows, etf_rows)
+    try:
+        watch_cnt = sync_watch_pool(store, trade_date, master, only_pending=False)
+        if RUN is not None:
+            RUN["stats"]["watch_etfs_synced"] = watch_cnt
+    except Exception as exc:  # noqa
+        run_warn(f"ETF 关注池同步告警：{type(exc).__name__}: {exc}")
     _record_run(
         store, trade_date, num_nt_etfs=len(etfs),
         num_industries=len(industries), rescan=False, old_meta=old_meta,
     )
     log.info("===== 每日增量完成，用时 %.1fs =====", time.time() - t0)
+    return True
+
+
+def sync_watch_pool(store, trade_date, master=None, only_pending=False):
+    """同步公用 etf_daily_series 中的 ETF 关注池标的，并触发 Postgres 重算汇总。"""
+    watch_rows = store.get_watch_etfs()
+    if not watch_rows:
+        return 0
+
+    master = master or {}
+    if only_pending:
+        target_rows = [r for r in watch_rows if r.get("sync_status") == "pending_backfill"]
+    else:
+        target_rows = watch_rows
+    if not target_rows:
+        return 0
+
+    codes = [r["code"] for r in target_rows]
+    pending_codes = {r["code"] for r in target_rows if r.get("sync_status") == "pending_backfill"}
+    td_obj = datetime.strptime(trade_date, "%Y-%m-%d").date()
+    beg_recent = (td_obj - timedelta(days=60)).strftime("%Y%m%d")
+    recent_start = (td_obj - timedelta(days=25)).strftime("%Y-%m-%d")
+    lookback_75d = (td_obj - timedelta(days=75)).strftime("%Y-%m-%d")
+
+    normal_recs = [
+        {"code": r["code"], "exchange": r.get("exchange") or S.exchange_prefix(r["code"]), "nt_amount": 0.0}
+        for r in target_rows if r["code"] not in pending_codes
+    ]
+    pending_recs = [
+        {"code": r["code"], "exchange": r.get("exchange") or S.exchange_prefix(r["code"]), "nt_amount": 0.0}
+        for r in target_rows if r["code"] in pending_codes
+    ]
+
+    old_prices, old_shares = store.get_series_for_codes(
+        codes,
+        since_date=None if pending_recs else lookback_75d,
+    )
+    existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
+
+    new_prices = {}
+    new_shares = {}
+    if normal_recs:
+        new_prices.update(collect_prices(normal_recs, beg=beg_recent, cap_date=trade_date))
+        new_shares.update(backfill_share_history(normal_recs, trade_date, recent_start, existing_by_code=existing_by_code))
+    if pending_recs:
+        beg_full = C.DEFAULT_START_DATE.replace("-", "")
+        new_prices.update(collect_prices(pending_recs, beg=beg_full, cap_date=trade_date))
+        new_shares.update(backfill_share_history(pending_recs, trade_date, C.DEFAULT_START_DATE, existing_by_code=existing_by_code))
+
+    for c in codes:
+        if c in master and master[c].get("share") is not None:
+            pts = new_shares.setdefault(c, [])
+            if not any(d == trade_date for d, _ in pts):
+                pts.append([trade_date, master[c]["share"]])
+
+    all_recs = normal_recs + pending_recs
+    price_series, share_hist = _merge_series_dicts(
+        all_recs, old_prices, old_shares, new_prices, new_shares, trade_date
+    )
+    daily_rows = _series_upsert_rows(
+        all_recs, new_prices, new_shares, trade_date,
+        merged_prices=price_series, merged_shares=share_hist,
+    )
+    if daily_rows:
+        store.upsert_daily_series(daily_rows)
+    store.call_rpc("recompute_watch_aggregates")
+    log.info("ETF 关注池同步完成：%d 只标的（写入 %d 行日频）", len(all_recs), len(daily_rows))
+    return len(all_recs)
+
+
+def run_backfill_codes(codes, start_date=None, dry_run=False):
+    """按需单标的/批量快速回填入口（供 Edge Function 触发 Actions）。"""
+    t0 = time.time()
+    run_start("backfill_codes")
+    store = SupabaseStore(dry_run=dry_run)
+    old_meta = store.get_meta()
+
+    clean_codes = []
+    seen = set()
+    for c in codes or []:
+        c = str(c).strip()
+        if len(c) == 6 and c.isdigit() and c not in seen:
+            seen.add(c)
+            clean_codes.append(c)
+
+    if not clean_codes:
+        run_err("backfill_codes 缺少有效的 6 位 ETF 代码")
+        return False
+
+    sse_date, sse_map = S.fetch_sse_shares_latest()
+    trade_date = sse_date or (str(old_meta.get("trade_date"))[:10] if old_meta.get("trade_date") else None)
+    if not trade_date:
+        trade_date = (datetime.now(CN_TZ).date() - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    start_date = start_date or C.DEFAULT_START_DATE
+    beg = start_date.replace("-", "")
+    recs = [
+        {"code": c, "exchange": S.exchange_prefix(c), "nt_amount": 0.0}
+        for c in clean_codes
+    ]
+
+    old_prices, old_shares = store.get_series_for_codes(clean_codes)
+    existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
+
+    new_prices = collect_prices(recs, beg=beg, cap_date=trade_date)
+    new_shares = backfill_share_history(recs, trade_date, start_date, existing_by_code=existing_by_code)
+
+    if sse_date and sse_map:
+        for c in clean_codes:
+            if c in sse_map and sse_map[c].get("share") is not None:
+                pts = new_shares.setdefault(c, [])
+                if not any(d == sse_date for d, _ in pts):
+                    pts.append([sse_date, sse_map[c]["share"]])
+
+    price_series, share_hist = _merge_series_dicts(
+        recs, old_prices, old_shares, new_prices, new_shares, trade_date
+    )
+    daily_rows = _series_upsert_rows(
+        recs, new_prices, new_shares, trade_date,
+        merged_prices=price_series, merged_shares=share_hist,
+    )
+    if daily_rows:
+        store.upsert_daily_series(daily_rows)
+
+    store.call_rpc("recompute_watch_aggregates")
+    RUN["stats"]["backfill_codes"] = clean_codes
+    RUN["stats"]["daily_rows"] = len(daily_rows)
+    _record_run(store, trade_date, rescan=False, old_meta=old_meta)
+    log.info("===== 按需回填完成（%s），写入 %d 行，用时 %.1fs =====", ",".join(clean_codes), len(daily_rows), time.time() - t0)
     return True
 
 

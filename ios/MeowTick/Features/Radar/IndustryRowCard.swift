@@ -3,6 +3,7 @@ import SwiftUI
 struct IndustryRowCard: View {
     @Environment(AppPreferences.self) private var prefs
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
 
     let row: FilteredIndustryRow
     let isFiltered: Bool
@@ -49,20 +50,20 @@ struct IndustryRowCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(item.industry)
                         .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(MeowTheme.ink1(scheme))
+                        .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                         .lineLimit(1)
                     Text("\(row.filteredEtfCount) 只")
                         .meowNumeric(11.5, weight: .medium)
-                        .foregroundStyle(MeowTheme.ink3(scheme))
+                        .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
                 }
 
                 HStack(spacing: 7) {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule()
-                                .fill(MeowTheme.bgSurfaceSoft(scheme))
+                                .fill(MeowTheme.bgSurfaceSoft(scheme, style: themeStyle))
                             Capsule()
-                                .fill(MeowTheme.sage(scheme))
+                                .fill(MeowTheme.accent(scheme, style: themeStyle))
                                 .frame(width: max(4, geo.size.width * progress))
                         }
                     }
@@ -70,7 +71,7 @@ struct IndustryRowCard: View {
 
                     Text("占比 \(CNFormatter.formatPercent(item.ntRatio, decimals: 1))")
                         .meowNumeric(11, weight: .medium)
-                        .foregroundStyle(MeowTheme.ink2(scheme))
+                        .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                 }
             }
 
@@ -79,7 +80,7 @@ struct IndustryRowCard: View {
             VStack(alignment: .trailing, spacing: 3) {
                 Text(CNFormatter.formatYuan(row.filteredValue))
                     .meowNumeric(15.5, weight: .bold)
-                    .foregroundStyle(MeowTheme.ink1(scheme))
+                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
 
                 HStack(spacing: 5) {
                     if !isFiltered, let deltaText {
@@ -89,7 +90,7 @@ struct IndustryRowCard: View {
                     } else {
                         Text(CNFormatter.formatShares(row.filteredAmount))
                             .meowNumeric(12, weight: .medium)
-                            .foregroundStyle(MeowTheme.ink2(scheme))
+                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                     }
 
                     if item.isAnomaly {

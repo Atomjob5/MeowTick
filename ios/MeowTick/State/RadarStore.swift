@@ -472,3 +472,286 @@ public final class RadarStore {
         }
     }
 }
+
+// MARK: - v4 Watch Pool Store (ETF 关注池)
+
+@MainActor
+@Observable
+public final class WatchPoolStore {
+    public private(set) var snapshot = WatchPoolSnapshot(meta: nil, industries: [], etfs: [])
+    public private(set) var isLoading = false
+    public private(set) var isMutating = false
+    public private(set) var lastLatencyMs: Int?
+    public private(set) var lastErrorMessage: String?
+    public private(set) var hasAdminToken: Bool
+
+    private let client: SupabaseClient
+    private let cache: DiskCacheStore
+
+    private var trendCache: [String: [IndustryDailyPoint]] = [:]
+    private var etfSeriesCache: [String: [ETFDailyPoint]] = [:]
+
+    private static let snapshotCacheKey = "watch_snapshot_v1"
+
+    public init(
+        client: SupabaseClient = SupabaseClient(),
+        cache: DiskCacheStore = .shared
+    ) {
+        self.client = client
+        self.cache = cache
+        self.hasAdminToken = !AdminTokenStore.load().isEmpty
+    }
+
+    public func syncAdminTokenState() {
+        hasAdminToken = !AdminTokenStore.load().isEmpty
+    }
+
+    public func bootstrap() async {
+        syncAdminTokenState()
+        if let cached = await cache.load(WatchPoolSnapshot.self, key: Self.snapshotCacheKey) {
+            snapshot = cached
+        }
+        await refresh()
+    }
+
+    public func refresh() async {
+        guard SupabaseConfig.current().isConfigured else {
+            lastErrorMessage = nil
+            return
+        }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let (fresh, ms) = try await client.fetchWatchSnapshot()
+            snapshot = fresh
+            lastLatencyMs = ms
+            lastErrorMessage = nil
+            trendCache.removeAll()
+            try? await cache.save(fresh, key: Self.snapshotCacheKey)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Computed View Projections
+
+    public var industryItems: [IndustryItem] {
+        snapshot.industries.map { $0.asIndustryItem() }
+    }
+
+    public var anomalyIndustries: [IndustryItem] {
+        snapshot.industries
+            .filter(\.isAnomaly)
+            .map { $0.asIndustryItem() }
+    }
+
+    public func sortedIndustries(sort: IndustrySortOption, metric: IndustryDeltaMetric) -> [FilteredIndustryRow] {
+        let rows = snapshot.industries.map { ind in
+            let item = ind.asIndustryItem()
+            return FilteredIndustryRow(
+                item: item,
+                filteredValue: ind.marketValue,
+                filteredEtfCount: ind.numEtfs,
+                filteredAmount: ind.totalShare
+            )
+        }
+        switch sort {
+        case .marketValue:
+            return rows.sorted { lhs, rhs in
+                if lhs.filteredValue != rhs.filteredValue {
+                    return lhs.filteredValue > rhs.filteredValue
+                }
+                return lhs.item.displayOrder < rhs.item.displayOrder
+            }
+        case .shareIncrement:
+            return rows.sorted { lhs, rhs in
+                let lDelta: Double
+                let rDelta: Double
+                switch metric {
+                case .capitalFlow:
+                    lDelta = lhs.item.estNetFlow1d ?? lhs.item.deltaShare1d ?? -Double.greatestFiniteMagnitude
+                    rDelta = rhs.item.estNetFlow1d ?? rhs.item.deltaShare1d ?? -Double.greatestFiniteMagnitude
+                case .percent:
+                    lDelta = RadarStore.effectiveDelta1dPct(for: lhs.item) ?? -Double.greatestFiniteMagnitude
+                    rDelta = RadarStore.effectiveDelta1dPct(for: rhs.item) ?? -Double.greatestFiniteMagnitude
+                }
+                if lDelta != rDelta {
+                    return lDelta > rDelta
+                }
+                return lhs.filteredValue > rhs.filteredValue
+            }
+        }
+    }
+
+    public func industryItem(named name: String) -> IndustryItem? {
+        snapshot.industries.first { $0.industry == name }?.asIndustryItem()
+    }
+
+    public func etfs(inIndustry industry: String) -> [ETFBrief] {
+        snapshot.etfs
+            .filter { $0.industry == industry }
+            .sorted { $0.marketValue > $1.marketValue }
+            .map { $0.asETFBrief() }
+    }
+
+    public func rawETFs(inIndustry industry: String) -> [WatchETFItem] {
+        snapshot.etfs
+            .filter { $0.industry == industry }
+            .sorted { $0.marketValue > $1.marketValue }
+    }
+
+    public func etf(code: String) -> ETFBrief? {
+        snapshot.etfs.first { $0.code == code }?.asETFBrief()
+    }
+
+    public func loadIndustryDailyTrends(industry: String, range: ChartRange = .oneYear) async -> [IndustryDailyPoint] {
+        let tradeDate = snapshot.meta?.tradeDate ?? "2026-11-27"
+        let since = CNFormatter.sinceDateString(for: range, from: tradeDate)
+
+        if let cached = trendCache[industry], !cached.isEmpty {
+            return filterIndustrySeries(cached, since: since)
+        }
+
+        let cacheKey = "watch_ind_trend_\(industry)"
+        if SupabaseConfig.current().isConfigured {
+            do {
+                let pts = try await client.fetchWatchIndustryDailyTrends(industry: industry, since: nil)
+                trendCache[industry] = pts
+                try? await cache.save(pts, key: cacheKey)
+                return filterIndustrySeries(pts, since: since)
+            } catch {
+                // fallback to disk
+            }
+        }
+        if let disk = await cache.load([IndustryDailyPoint].self, key: cacheKey) {
+            trendCache[industry] = disk
+            return filterIndustrySeries(disk, since: since)
+        }
+        return []
+    }
+
+    public func loadETFDailySeries(code: String, range: ChartRange) async -> [ETFDailyPoint] {
+        let tradeDate = snapshot.meta?.tradeDate ?? "2026-11-27"
+        let since = CNFormatter.sinceDateString(for: range, from: tradeDate)
+
+        if let cached = etfSeriesCache[code], !cached.isEmpty {
+            let filtered = filterSeries(cached, since: since)
+            if !filtered.isEmpty { return filtered }
+        }
+
+        let cacheKey = "etf_series_\(code)"
+        if SupabaseConfig.current().isConfigured {
+            do {
+                let pts = try await client.fetchETFDailySeries(code: code, since: nil)
+                if !pts.isEmpty {
+                    etfSeriesCache[code] = pts
+                    try? await cache.save(pts, key: cacheKey)
+                    return filterSeries(pts, since: since)
+                }
+            } catch {
+                // fallback
+            }
+        }
+        if let disk = await cache.load([ETFDailyPoint].self, key: cacheKey) {
+            etfSeriesCache[code] = disk
+            return filterSeries(disk, since: since)
+        }
+        return []
+    }
+
+    // MARK: - Admin Token & Maintenance Mutations
+
+    public func verifyAndSaveToken(_ rawToken: String) async throws {
+        let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw SupabaseClientError.httpError(statusCode: 400, message: "口令不能为空")
+        }
+        isMutating = true
+        defer { isMutating = false }
+        let ok = try await client.verifyWatchAdminToken(trimmed)
+        guard ok else {
+            throw SupabaseClientError.httpError(statusCode: 401, message: "口令验证失败")
+        }
+        _ = AdminTokenStore.save(trimmed)
+        hasAdminToken = true
+    }
+
+    public func clearAdminToken() {
+        AdminTokenStore.clear()
+        hasAdminToken = false
+    }
+
+    private func requireToken() throws -> String {
+        let token = AdminTokenStore.load()
+        guard !token.isEmpty else {
+            hasAdminToken = false
+            throw SupabaseClientError.httpError(statusCode: 401, message: "请先在「设置 → 维护口令」解锁")
+        }
+        return token
+    }
+
+    public func upsertIndustry(oldIndustry: String? = nil, industry: String) async throws {
+        let token = try requireToken()
+        isMutating = true
+        defer { isMutating = false }
+        _ = try await client.upsertWatchIndustry(token: token, oldIndustry: oldIndustry, industry: industry)
+        await refresh()
+    }
+
+    public func deleteIndustry(_ industry: String, migrateTo: String? = nil) async throws {
+        let token = try requireToken()
+        isMutating = true
+        defer { isMutating = false }
+        _ = try await client.deleteWatchIndustry(token: token, industry: industry, migrateTo: migrateTo)
+        await refresh()
+    }
+
+    public func reorderIndustries(_ ordered: [String]) async throws {
+        let token = try requireToken()
+        isMutating = true
+        defer { isMutating = false }
+        _ = try await client.reorderWatchIndustries(token: token, orderedIndustries: ordered)
+        await refresh()
+    }
+
+    public func importNTIndustries(_ industries: [String], includeEtfs: Bool) async throws -> WatchMutationResponse {
+        let token = try requireToken()
+        isMutating = true
+        defer { isMutating = false }
+        let res = try await client.importNTIndustries(token: token, industries: industries, includeEtfs: includeEtfs)
+        await refresh()
+        return res
+    }
+
+    public func lookupETF(code: String) async throws -> WatchETFLookupResult {
+        let token = try requireToken()
+        return try await client.lookupWatchETF(token: token, code: code)
+    }
+
+    public func upsertETF(code: String, industry: String, name: String? = nil, close: Double? = nil) async throws -> WatchMutationResponse {
+        let token = try requireToken()
+        isMutating = true
+        defer { isMutating = false }
+        let res = try await client.upsertWatchETF(token: token, code: code, industry: industry, name: name, close: close)
+        await refresh()
+        return res
+    }
+
+    public func deleteETF(code: String) async throws {
+        let token = try requireToken()
+        isMutating = true
+        defer { isMutating = false }
+        _ = try await client.deleteWatchETF(token: token, code: code)
+        await refresh()
+    }
+
+    private func filterSeries(_ pts: [ETFDailyPoint], since: String?) -> [ETFDailyPoint] {
+        guard let since else { return pts }
+        return pts.filter { $0.tradeDate >= since }
+    }
+
+    private func filterIndustrySeries(_ pts: [IndustryDailyPoint], since: String?) -> [IndustryDailyPoint] {
+        guard let since else { return pts }
+        return pts.filter { $0.tradeDate >= since }
+    }
+}

@@ -3,6 +3,7 @@ import SwiftUI
 struct CollectorLogsView: View {
     @Environment(RadarStore.self) private var store
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
 
     @State private var runs: [CollectorRun] = []
     @State private var isLoading = true
@@ -23,7 +24,7 @@ struct CollectorLogsView: View {
             .padding(.top, 10)
             .padding(.bottom, 32)
         }
-        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .navigationTitle("采集日志")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)

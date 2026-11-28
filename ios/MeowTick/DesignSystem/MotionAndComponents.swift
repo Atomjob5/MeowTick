@@ -25,13 +25,14 @@ public struct AiryPressButtonStyle: ButtonStyle {
 
 public struct AiryCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
     let cornerRadius: CGFloat
 
     public func body(content: Content) -> some View {
         content
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(MeowTheme.bgSurface(scheme))
+                    .fill(MeowTheme.bgSurface(scheme, style: themeStyle))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -43,7 +44,7 @@ public struct AiryCardModifier: ViewModifier {
             .shadow(
                 color: scheme == .dark
                     ? Color.black.opacity(0.28)
-                    : Color(hex: 0x1A2B24, opacity: 0.055),
+                    : (themeStyle == .skyBlue ? Color(hex: 0x162A42, opacity: 0.06) : Color(hex: 0x1A2B24, opacity: 0.055)),
                 radius: scheme == .dark ? 14 : 16,
                 x: 0,
                 y: 6
@@ -340,6 +341,7 @@ public struct TagPill: View {
 
 public struct ChartRangeBar: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
     @Binding var selection: ChartRange
     @State private var showSheet = false
 
@@ -361,12 +363,12 @@ public struct ChartRangeBar: View {
                             } label: {
                                 Text(item.title)
                                     .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
-                                    .foregroundStyle(isActive ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
+                                    .foregroundStyle(isActive ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink2(scheme, style: themeStyle))
                                     .padding(.horizontal, 13)
                                     .padding(.vertical, 7)
                                     .background(
                                         Capsule(style: .continuous)
-                                            .fill(isActive ? MeowTheme.sageBg(scheme) : Color.clear)
+                                            .fill(isActive ? MeowTheme.accentBg(scheme, style: themeStyle) : Color.clear)
                                     )
                             }
                             .buttonStyle(AiryPressButtonStyle())
@@ -398,13 +400,13 @@ public struct ChartRangeBar: View {
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(MeowTheme.ink2(scheme))
+                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                     .frame(width: 32, height: 32)
                     .background(
                         Circle()
-                            .fill(MeowTheme.bgSurfaceSoft(scheme).opacity(0.65))
+                            .fill(MeowTheme.bgSurfaceSoft(scheme, style: themeStyle).opacity(0.65))
                             .overlay(
-                                Circle().stroke(MeowTheme.hairline(scheme), lineWidth: 0.8)
+                                Circle().stroke(MeowTheme.hairline(scheme, style: themeStyle), lineWidth: 0.8)
                             )
                     )
             }
@@ -422,14 +424,14 @@ public struct ChartRangeBar: View {
             HStack {
                 Text("周期选择")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(MeowTheme.ink1(scheme))
+                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                 Spacer()
                 Button {
                     showSheet = false
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(MeowTheme.ink2(scheme))
+                        .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                         .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
                 }
@@ -447,16 +449,16 @@ public struct ChartRangeBar: View {
                     } label: {
                         Text(item.title)
                             .font(.system(size: 14, weight: isActive ? .semibold : .medium))
-                            .foregroundStyle(isActive ? MeowTheme.sage(scheme) : MeowTheme.ink1(scheme))
+                            .foregroundStyle(isActive ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink1(scheme, style: themeStyle))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(isActive ? MeowTheme.sageBg(scheme) : MeowTheme.bgSurface(scheme))
+                                    .fill(isActive ? MeowTheme.accentBg(scheme, style: themeStyle) : MeowTheme.bgSurface(scheme, style: themeStyle))
                                     .overlay(
                                         Capsule(style: .continuous)
                                             .stroke(
-                                                isActive ? Color.clear : MeowTheme.hairline(scheme),
+                                                isActive ? Color.clear : MeowTheme.hairline(scheme, style: themeStyle),
                                                 lineWidth: 0.9
                                             )
                                     )
@@ -471,7 +473,7 @@ public struct ChartRangeBar: View {
         .padding(.horizontal, 20)
         .padding(.top, 22)
         .padding(.bottom, 16)
-        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .presentationDetents([.height(240)])
         .presentationDragIndicator(.visible)
     }
@@ -481,6 +483,7 @@ public struct ChartRangeBar: View {
 
 public struct IndustrySelectionBar: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
     let industries: [IndustryItem]
     let selectedIndustries: [String]
     let maxSelection: Int
@@ -520,15 +523,15 @@ public struct IndustrySelectionBar: View {
                                     Text(ind.industry)
                                         .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                                 }
-                                .foregroundStyle(isSelected ? MeowTheme.ink1(scheme) : MeowTheme.ink2(scheme))
+                                .foregroundStyle(isSelected ? MeowTheme.ink1(scheme, style: themeStyle) : MeowTheme.ink2(scheme, style: themeStyle))
                                 .padding(.horizontal, 11)
                                 .frame(height: 30)
                                 .background(
                                     Capsule(style: .continuous)
-                                        .fill(isSelected ? MeowTheme.bgSurface(scheme) : MeowTheme.bgSurfaceSoft(scheme))
+                                        .fill(isSelected ? MeowTheme.bgSurface(scheme, style: themeStyle) : MeowTheme.bgSurfaceSoft(scheme, style: themeStyle))
                                         .overlay(
                                             Capsule(style: .continuous).stroke(
-                                                isSelected ? MeowTheme.sage(scheme).opacity(0.45) : Color.clear,
+                                                isSelected ? MeowTheme.accent(scheme, style: themeStyle).opacity(0.45) : Color.clear,
                                                 lineWidth: 1
                                             )
                                         )
@@ -565,13 +568,13 @@ public struct IndustrySelectionBar: View {
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(MeowTheme.ink2(scheme))
+                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                     .frame(width: 32, height: 32)
                     .background(
                         Circle()
-                            .fill(MeowTheme.bgSurfaceSoft(scheme).opacity(0.65))
+                            .fill(MeowTheme.bgSurfaceSoft(scheme, style: themeStyle).opacity(0.65))
                             .overlay(
-                                Circle().stroke(MeowTheme.hairline(scheme), lineWidth: 0.8)
+                                Circle().stroke(MeowTheme.hairline(scheme, style: themeStyle), lineWidth: 0.8)
                             )
                     )
             }
@@ -590,10 +593,10 @@ public struct IndustrySelectionBar: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("行业选择")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(MeowTheme.ink1(scheme))
+                        .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                     Text("最多同时对比 \(maxSelection) 个行业，已选 \(selectedIndustries.count)/\(maxSelection)")
                         .font(.system(size: 12))
-                        .foregroundStyle(MeowTheme.ink2(scheme))
+                        .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                 }
                 Spacer()
                 Button {
@@ -601,7 +604,7 @@ public struct IndustrySelectionBar: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(MeowTheme.ink2(scheme))
+                        .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                         .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
                 }
@@ -629,17 +632,17 @@ public struct IndustrySelectionBar: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
                             }
-                            .foregroundStyle(isSelected ? MeowTheme.sage(scheme) : MeowTheme.ink1(scheme))
+                            .foregroundStyle(isSelected ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink1(scheme, style: themeStyle))
                             .frame(maxWidth: .infinity)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 10)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(isSelected ? MeowTheme.sageBg(scheme) : MeowTheme.bgSurface(scheme))
+                                    .fill(isSelected ? MeowTheme.accentBg(scheme, style: themeStyle) : MeowTheme.bgSurface(scheme, style: themeStyle))
                                     .overlay(
                                         Capsule(style: .continuous)
                                             .stroke(
-                                                isSelected ? MeowTheme.sage(scheme).opacity(0.42) : MeowTheme.hairline(scheme),
+                                                isSelected ? MeowTheme.accent(scheme, style: themeStyle).opacity(0.42) : MeowTheme.hairline(scheme, style: themeStyle),
                                                 lineWidth: 0.9
                                             )
                                     )
@@ -654,7 +657,7 @@ public struct IndustrySelectionBar: View {
         .padding(.horizontal, 20)
         .padding(.top, 22)
         .padding(.bottom, 16)
-        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }

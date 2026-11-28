@@ -182,6 +182,25 @@ class SupabaseStore:
             return []
         return self._select_all("etf_holder_periods", {"select": "*", "order": "report_date.asc"})
 
+    def get_watch_etfs(self):
+        """返回 watch_etfs 表全部记录（ETF 关注池）。"""
+        if self.dry_run:
+            return []
+        return self._select_all("watch_etfs", {"select": "*"})
+
+    def call_rpc(self, func_name, payload=None):
+        """调用 Supabase Postgres RPC 函数。"""
+        if self.dry_run:
+            log.info("[dry-run] rpc %s", func_name)
+            return {}
+        resp = self._request_with_retry(
+            "POST",
+            f"{self.url}/rest/v1/rpc/{func_name}",
+            headers=self._headers(),
+            json=(payload if payload is not None else {}),
+        )
+        return resp.json() if resp.text.strip() else {}
+
     def has_collector_runs(self):
         """collector_runs 表是否已有记录，用于种子导入幂等防重复。"""
         if self.dry_run:
@@ -299,6 +318,16 @@ class SupabaseStore:
             "etf_holder_periods",
             rows,
             on_conflict="code,report_date",
+            batch_size=batch_size,
+            workers=workers,
+            progress_cb=progress_cb,
+        )
+
+    def upsert_watch_etfs(self, rows, batch_size=None, workers=1, progress_cb=None):
+        return self.upsert_rows(
+            "watch_etfs",
+            rows,
+            on_conflict="code",
             batch_size=batch_size,
             workers=workers,
             progress_cb=progress_cb,

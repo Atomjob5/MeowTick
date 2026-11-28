@@ -3,10 +3,12 @@ import SwiftData
 
 struct WatchlistView: View {
     @Environment(RadarStore.self) private var store
+    @Environment(WatchPoolStore.self) private var watchStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(DeepLinkRouter.self) private var router
     @Environment(\.modelContext) private var modelContext
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
 
     @Query(sort: \WatchlistItem.addedAt, order: .forward) private var items: [WatchlistItem]
     @State private var showAddSheet = false
@@ -23,7 +25,7 @@ struct WatchlistView: View {
                 } else {
                     LazyVStack(spacing: 11) {
                         ForEach(items) { item in
-                            let brief = store.etf(code: item.code)
+                            let brief = store.etf(code: item.code) ?? watchStore.etf(code: item.code)
                             Button {
                                 router.watchlistPath.append(RadarRoute.etf(item.code))
                             } label: {
@@ -48,7 +50,7 @@ struct WatchlistView: View {
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
-        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .navigationBarHidden(true)
         .sheet(isPresented: $showAddSheet) {
             AddWatchlistSheet()
@@ -59,7 +61,7 @@ struct WatchlistView: View {
         HStack {
             Text("自选")
                 .font(.system(size: 26, weight: .bold, design: .rounded))
-                .foregroundStyle(MeowTheme.ink1(scheme))
+                .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
             Spacer()
             Button {
                 showAddSheet = true
@@ -70,10 +72,10 @@ struct WatchlistView: View {
                     Text("添加")
                         .font(.system(size: 13, weight: .semibold))
                 }
-                .foregroundStyle(MeowTheme.sage(scheme))
+                .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                 .padding(.horizontal, 13)
                 .padding(.vertical, 7)
-                .background(Capsule().fill(MeowTheme.sageBg(scheme)))
+                .background(Capsule().fill(MeowTheme.accentBg(scheme, style: themeStyle)))
             }
             .buttonStyle(AiryPressButtonStyle())
         }
@@ -81,13 +83,13 @@ struct WatchlistView: View {
 
     private var emptyStateCard: some View {
         VStack(spacing: 12) {
-            CatEarRadarIcon(size: 40, color: MeowTheme.sage(scheme), lineWidth: 1.8)
+            CatEarRadarIcon(size: 40, color: MeowTheme.accent(scheme, style: themeStyle), lineWidth: 1.8)
             Text("还没有自选 ETF")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(MeowTheme.ink1(scheme))
-            Text("免登录本地存储（SwiftData），可点击右上角搜索全部 52 只国家队标的，或一键导入热门代表。")
+                .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+            Text("免登录本地存储（SwiftData），可点击右上角搜索全部国家队与关注池标的，或一键导入热门代表。")
                 .font(.system(size: 12.5))
-                .foregroundStyle(MeowTheme.ink2(scheme))
+                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 10)
 
@@ -100,7 +102,7 @@ struct WatchlistView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
-                        .background(Capsule().fill(MeowTheme.sage(scheme)))
+                        .background(Capsule().fill(MeowTheme.accent(scheme, style: themeStyle)))
                 }
                 .buttonStyle(AiryPressButtonStyle())
 
@@ -109,10 +111,10 @@ struct WatchlistView: View {
                 } label: {
                     Text("搜索标的")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(MeowTheme.sage(scheme))
+                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
-                        .background(Capsule().fill(MeowTheme.sageBg(scheme)))
+                        .background(Capsule().fill(MeowTheme.accentBg(scheme, style: themeStyle)))
                 }
                 .buttonStyle(AiryPressButtonStyle())
             }

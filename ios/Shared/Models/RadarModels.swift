@@ -468,3 +468,237 @@ public struct WidgetIndustryBrief: Codable, Sendable, Equatable, Identifiable {
         case anomalyReason = "anomaly_reason"
     }
 }
+
+// MARK: - v4 Watch Pool (ETF 关注)
+
+public enum RadarWorkspaceMode: String, CaseIterable, Identifiable, Sendable {
+    case nationalTeam = "nationalTeam"
+    case watchPool = "watchPool"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .nationalTeam: return "ETF 国家队"
+        case .watchPool: return "ETF 关注"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .nationalTeam: return "shield.lefthalf.filled"
+        case .watchPool: return "scope"
+        }
+    }
+}
+
+public struct WatchPoolMeta: Codable, Sendable, Equatable {
+    public let tradeDate: String
+    public let prevTradeDate: String?
+    public let numEtfs: Int
+    public let numIndustries: Int
+    public let totalMarketValue: Double
+    public let netFlow1dYuan: Double
+    public let anomalyIndustryCount: Int
+    public let generatedAtIso: String
+
+    enum CodingKeys: String, CodingKey {
+        case tradeDate = "trade_date"
+        case prevTradeDate = "prev_trade_date"
+        case numEtfs = "num_etfs"
+        case numIndustries = "num_industries"
+        case totalMarketValue = "total_market_value"
+        case netFlow1dYuan = "net_flow_1d_yuan"
+        case anomalyIndustryCount = "anomaly_industry_count"
+        case generatedAtIso = "generated_at_iso"
+    }
+}
+
+public struct WatchIndustryItem: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public let industry: String
+    public let id: Int
+    public let displayOrder: Int
+    public let iconSymbol: String?
+    public let tintHex: String?
+    public let numEtfs: Int
+    public let dailyMembers: Int
+    public let marketValue: Double
+    public let shareRatio: Double
+    public let totalShare: Double
+    public let deltaShare1d: Double?
+    public let deltaShare1dPct: Double?
+    public let estNetFlow1d: Double?
+    public let deltaShare5dPct: Double?
+    public let sparkline10d: [Double]
+    public let isAnomaly: Bool
+    public let anomalyReason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case industry, id
+        case displayOrder = "display_order"
+        case iconSymbol = "icon_symbol"
+        case tintHex = "tint_hex"
+        case numEtfs = "num_etfs"
+        case dailyMembers = "daily_members"
+        case marketValue = "market_value"
+        case shareRatio = "share_ratio"
+        case totalShare = "total_share"
+        case deltaShare1d = "delta_share_1d"
+        case deltaShare1dPct = "delta_share_1d_pct"
+        case estNetFlow1d = "est_net_flow_1d"
+        case deltaShare5dPct = "delta_share_5d_pct"
+        case sparkline10d = "sparkline_10d"
+        case isAnomaly = "is_anomaly"
+        case anomalyReason = "anomaly_reason"
+    }
+
+    public func asIndustryItem() -> IndustryItem {
+        IndustryItem(
+            industry: industry,
+            id: id,
+            displayOrder: displayOrder,
+            numEtfs: numEtfs,
+            dailyMembers: dailyMembers,
+            ntAmount: 0,
+            ntAmountPrev: 0,
+            ntValue: marketValue,
+            ntRatio: shareRatio,
+            totalShare: totalShare,
+            reportShare: 0,
+            amountChange: 0,
+            amountChangePct: nil,
+            newEntries: 0,
+            groupsJson: [:],
+            deltaShare1d: deltaShare1d,
+            deltaShare1dPct: deltaShare1dPct,
+            estNetFlow1d: estNetFlow1d,
+            deltaShare5dPct: deltaShare5dPct,
+            sparkline10d: sparkline10d,
+            isAnomaly: isAnomaly,
+            anomalyReason: anomalyReason
+        )
+    }
+}
+
+public struct WatchETFItem: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public let code: String
+    public let name: String
+    public let exchange: String
+    public let industry: String
+    public let indexName: String
+    public let close: Double?
+    public let totalShare: Double
+    public let marketValue: Double
+    public let deltaShare1d: Double?
+    public let deltaShare1dPct: Double?
+    public let estNetFlow1d: Double?
+    public let deltaShare5dPct: Double?
+    public let deltaShare20dPct: Double?
+    public let sparkline10d: [Double]
+    public let isAnomaly: Bool
+    public let anomalyTags: [String]
+    public let syncStatus: String
+    public let syncError: String?
+
+    public var id: String { code }
+
+    enum CodingKeys: String, CodingKey {
+        case code, name, exchange, industry, close
+        case indexName = "index_name"
+        case totalShare = "total_share"
+        case marketValue = "market_value"
+        case deltaShare1d = "delta_share_1d"
+        case deltaShare1dPct = "delta_share_1d_pct"
+        case estNetFlow1d = "est_net_flow_1d"
+        case deltaShare5dPct = "delta_share_5d_pct"
+        case deltaShare20dPct = "delta_share_20d_pct"
+        case sparkline10d = "sparkline_10d"
+        case isAnomaly = "is_anomaly"
+        case anomalyTags = "anomaly_tags"
+        case syncStatus = "sync_status"
+        case syncError = "sync_error"
+    }
+
+    public func asETFBrief() -> ETFBrief {
+        ETFBrief(
+            code: code,
+            name: name,
+            exchange: exchange,
+            industry: industry,
+            indexName: indexName,
+            close: close,
+            totalShare: totalShare,
+            reportShare: 0,
+            ntAmount: 0,
+            ntAmountPrev: 0,
+            ntRatio: 0,
+            ntRatioPrev: 0,
+            ntValue: marketValue,
+            isNew: false,
+            reportDate: nil,
+            prevReportDate: nil,
+            ntHoldersJson: [],
+            deltaShare1d: deltaShare1d,
+            deltaShare1dPct: deltaShare1dPct,
+            estNetFlow1d: estNetFlow1d,
+            deltaShare5dPct: deltaShare5dPct,
+            deltaShare20dPct: deltaShare20dPct,
+            sparkline10d: sparkline10d,
+            isAnomaly: isAnomaly,
+            anomalyTags: anomalyTags,
+            years: []
+        )
+    }
+}
+
+public struct WatchPoolSnapshot: Codable, Sendable, Equatable {
+    public let meta: WatchPoolMeta?
+    public let industries: [WatchIndustryItem]
+    public let etfs: [WatchETFItem]
+
+    public init(
+        meta: WatchPoolMeta?,
+        industries: [WatchIndustryItem],
+        etfs: [WatchETFItem]
+    ) {
+        self.meta = meta
+        self.industries = industries
+        self.etfs = etfs
+    }
+}
+
+public struct WatchETFLookupResult: Codable, Sendable, Equatable {
+    public let code: String
+    public let name: String
+    public let exchange: String
+    public let close: Double?
+    public let historyReady: Bool
+    public let inWatchPool: Bool
+    public let existingIndustry: String?
+
+    enum CodingKeys: String, CodingKey {
+        case code, name, exchange, close
+        case historyReady = "history_ready"
+        case inWatchPool = "in_watch_pool"
+        case existingIndustry = "existing_industry"
+    }
+}
+
+public struct WatchMutationResponse: Codable, Sendable, Equatable {
+    public let ok: Bool?
+    public let code: String?
+    public let name: String?
+    public let industry: String?
+    public let syncStatus: String?
+    public let backfillTriggered: Bool?
+    public let importedIndustries: Int?
+    public let importedEtfs: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, code, name, industry
+        case syncStatus = "sync_status"
+        case backfillTriggered = "backfill_triggered"
+        case importedIndustries = "imported_industries"
+        case importedEtfs = "imported_etfs"
+    }
+}

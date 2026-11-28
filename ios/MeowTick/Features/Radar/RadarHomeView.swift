@@ -2,71 +2,87 @@ import SwiftUI
 
 struct RadarHomeView: View {
     @Environment(RadarStore.self) private var store
+    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(AppPreferences.self) private var prefs
     @Environment(DeepLinkRouter.self) private var router
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
+
+    private var isWatchMode: Bool {
+        prefs.workspaceMode == .watchPool
+    }
 
     var body: some View {
+        @Bindable var bindablePrefs = prefs
+
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                topBar
+                topBar(mode: $bindablePrefs.workspaceMode)
 
-                if case let .offlineCached(reason) = store.syncState,
+                if !isWatchMode,
+                   case let .offlineCached(reason) = store.syncState,
                    SupabaseConfig.current().isConfigured {
                     offlineBanner(reason: reason)
                 }
 
                 MorningMistHeroCard()
 
-                let anomalies = store.anomalyIndustries
-                if !anomalies.isEmpty {
-                    AnomalyStoryRail(industries: anomalies) { industryName in
-                        router.radarPath.append(RadarRoute.industry(industryName))
+                if isWatchMode && watchStore.snapshot.industries.isEmpty {
+                    watchPoolEmptyCard
+                } else {
+                    let anomalies = isWatchMode ? watchStore.anomalyIndustries : store.anomalyIndustries
+                    if !anomalies.isEmpty {
+                        AnomalyStoryRail(industries: anomalies, isWatchPool: isWatchMode) { industryName in
+                            router.radarPath.append(RadarRoute.industry(industryName))
+                        }
                     }
-                }
 
-                let allRows = store.sortedFilteredIndustries
-                let topRows = Array(allRows.prefix(5))
+                    let allRows = isWatchMode
+                        ? watchStore.sortedIndustries(sort: store.industrySortOption, metric: store.industryDeltaMetric)
+                        : store.sortedFilteredIndustries
+                    let topRows = Array(allRows.prefix(5))
 
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center) {
-                        Button {
-                            router.radarPath.append(RadarRoute.allIndustries)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("全部行业")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(MeowTheme.ink1(scheme))
-                                Text("(\(allRows.count))")
-                                    .meowNumeric(12, weight: .medium)
-                                    .foregroundStyle(MeowTheme.ink3(scheme))
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(MeowTheme.ink3(scheme))
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .center) {
+                            Button {
+                                router.radarPath.append(RadarRoute.allIndustries)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("全部行业")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+                                    Text("(\(allRows.count))")
+                                        .meowNumeric(12, weight: .medium)
+                                        .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                                }
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(AiryPressButtonStyle())
+                            .buttonStyle(AiryPressButtonStyle())
 
-                        Spacer()
+                            Spacer()
 
-                        HStack(spacing: 6) {
-                            IndustrySortMenu()
-                            IndustryDeltaMetricToggle()
+                            HStack(spacing: 6) {
+                                IndustrySortMenu()
+                                IndustryDeltaMetricToggle()
+                            }
                         }
-                    }
 
-                    ForEach(topRows) { row in
-                        Button {
-                            router.radarPath.append(RadarRoute.industry(row.item.industry))
-                        } label: {
-                            IndustryRowCard(
-                                row: row,
-                                isFiltered: store.selectedInstitution != .all,
-                                deltaMetric: store.industryDeltaMetric
-                            )
+                        ForEach(topRows) { row in
+                            Button {
+                                router.radarPath.append(RadarRoute.industry(row.item.industry))
+                            } label: {
+                                IndustryRowCard(
+                                    row: row,
+                                    isFiltered: !isWatchMode && store.selectedInstitution != .all,
+                                    deltaMetric: store.industryDeltaMetric
+                                )
+                            }
+                            .buttonStyle(AiryPressButtonStyle())
                         }
-                        .buttonStyle(AiryPressButtonStyle())
                     }
                 }
             }
@@ -74,57 +90,117 @@ struct RadarHomeView: View {
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
-        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .navigationBarHidden(true)
         .refreshable {
-            await store.refresh(forceFull: true)
+            if isWatchMode {
+                await watchStore.refresh()
+            } else {
+                await store.refresh(forceFull: true)
+            }
         }
         .sensoryFeedback(
             .impact(flexibility: .soft),
-            trigger: store.snapshot.meta?.generatedAtIso ?? ""
+            trigger: isWatchMode
+                ? (watchStore.snapshot.meta?.generatedAtIso ?? "")
+                : (store.snapshot.meta?.generatedAtIso ?? "")
         )
     }
 
-    private var topBar: some View {
+    private func topBar(mode: Binding<RadarWorkspaceMode>) -> some View {
         HStack {
             HStack(spacing: 8) {
-                CatEarRadarIcon(size: 24, color: MeowTheme.sage(scheme), lineWidth: 1.75)
+                CatEarRadarIcon(size: 24, color: MeowTheme.accent(scheme, style: themeStyle), lineWidth: 1.75)
                 Text("喵票")
                     .font(.system(size: 23, weight: .bold, design: .rounded))
-                    .foregroundStyle(MeowTheme.ink1(scheme))
+                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
             }
 
             Spacer()
 
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(statusDotColor)
-                    .frame(width: 6, height: 6)
-                Text("\(CNFormatter.shortDate(store.snapshot.meta?.tradeDate)) \(store.syncState.pillLabel)")
-                    .meowNumeric(11.5, weight: .medium)
-                    .foregroundStyle(MeowTheme.ink2(scheme))
+            Menu {
+                ForEach(RadarWorkspaceMode.allCases) { item in
+                    Button {
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            mode.wrappedValue = item
+                        }
+                    } label: {
+                        Label {
+                            Text(item.title)
+                        } icon: {
+                            Image(systemName: mode.wrappedValue == item ? "checkmark" : item.systemImage)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: mode.wrappedValue.systemImage)
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(mode.wrappedValue.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .opacity(0.75)
+                }
+                .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .liquidGlassSwitcherPill(scheme: scheme, style: themeStyle)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(MeowTheme.bgSurface(scheme))
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .stroke(scheme == .dark ? MeowTheme.hairline(scheme) : Color.clear, lineWidth: 0.5)
-                    )
-                    .shadow(color: Color(hex: 0x1A2B24, opacity: 0.05), radius: 8, x: 0, y: 2)
-            )
+            .accessibilityLabel("切换雷达模式")
         }
         .padding(.bottom, 2)
     }
 
-    private var statusDotColor: Color {
-        switch store.syncState {
-        case .live: return MeowTheme.pine(scheme)
-        case .syncing: return MeowTheme.sage(scheme)
-        case .seedOnly, .offlineCached: return MeowTheme.malt(scheme)
+    private var watchPoolEmptyCard: some View {
+        VStack(spacing: 12) {
+            CatEarRadarIcon(size: 40, color: MeowTheme.accent(scheme, style: themeStyle), lineWidth: 1.8)
+            Text("还没有配置关注池行业")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+            Text("前往「设置 → ETF 关注维护」可从国家队行业批量导入，或单笔新建行业并添加任意 ETF 代码。")
+                .font(.system(size: 12.5))
+                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 10)
+
+            HStack(spacing: 10) {
+                Button {
+                    router.selectedTab = .settings
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        router.settingsPath.append(RadarRoute.watchIndustriesManage)
+                    }
+                } label: {
+                    Text("行业维护")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(MeowTheme.accent(scheme, style: themeStyle)))
+                }
+                .buttonStyle(AiryPressButtonStyle())
+
+                Button {
+                    router.selectedTab = .settings
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        router.settingsPath.append(RadarRoute.watchETFsManage)
+                    }
+                } label: {
+                    Text("ETF 维护")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(MeowTheme.accentBg(scheme, style: themeStyle)))
+                }
+                .buttonStyle(AiryPressButtonStyle())
+            }
+            .padding(.top, 4)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .padding(.horizontal, 18)
+        .airyCard(cornerRadius: 22)
     }
 
     private func offlineBanner(reason: String) -> some View {
@@ -134,7 +210,7 @@ struct RadarHomeView: View {
                 .foregroundStyle(MeowTheme.malt(scheme))
             Text("离线缓存模式（数据截至 \(CNFormatter.shortDate(store.snapshot.meta?.tradeDate))）· \(reason)")
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(MeowTheme.ink2(scheme))
+                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                 .lineLimit(1)
             Spacer()
         }
@@ -147,11 +223,40 @@ struct RadarHomeView: View {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func liquidGlassSwitcherPill(scheme: ColorScheme, style: RadarThemeStyle) -> some View {
+        if #available(iOS 26.0, *) {
+            self
+                .glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            self
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(MeowTheme.hairline(scheme, style: style), lineWidth: 0.7)
+                        )
+                )
+        }
+    }
+}
+
 // MARK: - 行业排序菜单
 
 struct IndustrySortMenu: View {
     @Environment(RadarStore.self) private var store
+    @Environment(AppPreferences.self) private var prefs
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
+
+    private func displayTitle(for option: IndustrySortOption) -> String {
+        if prefs.workspaceMode == .watchPool {
+            return option == .marketValue ? "按行业规模排序" : "按行业增量排序"
+        }
+        return option.title
+    }
 
     var body: some View {
         Menu {
@@ -162,7 +267,7 @@ struct IndustrySortMenu: View {
                     }
                 } label: {
                     HStack {
-                        Text(option.title)
+                        Text(displayTitle(for: option))
                         if store.industrySortOption == option {
                             Image(systemName: "checkmark")
                         }
@@ -171,17 +276,17 @@ struct IndustrySortMenu: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text(store.industrySortOption.title)
+                Text(displayTitle(for: store.industrySortOption))
                     .font(.system(size: 11.5, weight: .medium))
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9.5, weight: .semibold))
             }
-            .foregroundStyle(MeowTheme.sage(scheme))
+            .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(
                 Capsule(style: .continuous)
-                    .fill(MeowTheme.sageBg(scheme))
+                    .fill(MeowTheme.accentBg(scheme, style: themeStyle))
             )
             .contentShape(Capsule())
         }
@@ -191,6 +296,7 @@ struct IndustrySortMenu: View {
 struct IndustryDeltaMetricToggle: View {
     @Environment(RadarStore.self) private var store
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
 
     var body: some View {
         HStack(spacing: 2) {
@@ -203,11 +309,11 @@ struct IndustryDeltaMetricToggle: View {
                 } label: {
                     Text(metric.symbol)
                         .font(.system(size: isActive ? 12.5 : 12, weight: isActive ? .bold : .semibold, design: .rounded))
-                        .foregroundStyle(isActive ? MeowTheme.sage(scheme) : MeowTheme.ink3(scheme))
+                        .foregroundStyle(isActive ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink3(scheme, style: themeStyle))
                         .frame(width: 26, height: 22)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(isActive ? MeowTheme.bgSurface(scheme) : Color.clear)
+                                .fill(isActive ? MeowTheme.bgSurface(scheme, style: themeStyle) : Color.clear)
                                 .shadow(
                                     color: isActive ? Color(hex: 0x1A2B24, opacity: 0.08) : .clear,
                                     radius: 3,
@@ -223,7 +329,7 @@ struct IndustryDeltaMetricToggle: View {
         .padding(2.5)
         .background(
             Capsule(style: .continuous)
-                .fill(MeowTheme.bgSurfaceSoft(scheme))
+                .fill(MeowTheme.bgSurfaceSoft(scheme, style: themeStyle))
         )
     }
 }
@@ -232,9 +338,11 @@ struct IndustryDeltaMetricToggle: View {
 
 struct AllIndustriesView: View {
     @Environment(RadarStore.self) private var store
+    @Environment(WatchPoolStore.self) private var watchStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(DeepLinkRouter.self) private var router
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
 
     private enum DisplayMode: String, CaseIterable, Identifiable {
         case list = "列表"
@@ -252,8 +360,11 @@ struct AllIndustriesView: View {
     @State private var displayMode: DisplayMode = .list
 
     var body: some View {
-        let rows = store.sortedFilteredIndustries
-        let isFiltered = store.selectedInstitution != .all
+        let isWatch = prefs.workspaceMode == .watchPool
+        let rows = isWatch
+            ? watchStore.sortedIndustries(sort: store.industrySortOption, metric: store.industryDeltaMetric)
+            : store.sortedFilteredIndustries
+        let isFiltered = !isWatch && store.selectedInstitution != .all
 
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -285,7 +396,8 @@ struct AllIndustriesView: View {
                         isFiltered: isFiltered,
                         deltaMetric: store.industryDeltaMetric,
                         redUpGreenDown: prefs.redUpGreenDown,
-                        scheme: scheme
+                        scheme: scheme,
+                        themeStyle: themeStyle
                     ) { industryName in
                         router.radarPath.append(RadarRoute.industry(industryName))
                     }
@@ -295,7 +407,7 @@ struct AllIndustriesView: View {
             .padding(.top, 10)
             .padding(.bottom, 28)
         }
-        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .navigationTitle("全部行业")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -316,12 +428,12 @@ struct AllIndustriesView: View {
                         Text(mode.rawValue)
                             .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
                     }
-                    .foregroundStyle(isActive ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
+                    .foregroundStyle(isActive ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink2(scheme, style: themeStyle))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
                     .background(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(isActive ? MeowTheme.bgSurface(scheme) : Color.clear)
+                            .fill(isActive ? MeowTheme.bgSurface(scheme, style: themeStyle) : Color.clear)
                             .shadow(color: isActive ? Color(hex: 0x1A2B24, opacity: 0.06) : .clear, radius: 4, y: 2)
                     )
                 }
@@ -331,7 +443,7 @@ struct AllIndustriesView: View {
         .padding(3)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(MeowTheme.bgSurfaceSoft(scheme))
+                .fill(MeowTheme.bgSurfaceSoft(scheme, style: themeStyle))
         )
     }
 }
@@ -344,6 +456,7 @@ private struct IndustryHeatmapGrid: View {
     let deltaMetric: IndustryDeltaMetric
     let redUpGreenDown: Bool
     let scheme: ColorScheme
+    let themeStyle: RadarThemeStyle
     let onSelect: (String) -> Void
 
     private struct TileStyle {
@@ -575,10 +688,10 @@ private struct IndustryHeatmapGrid: View {
 
         if abs(metricVal) < 1e-6 {
             return TileStyle(
-                fill: MeowTheme.bgSurfaceSoft(scheme),
-                primaryText: MeowTheme.ink1(scheme),
-                secondaryText: MeowTheme.ink2(scheme),
-                border: MeowTheme.hairline(scheme),
+                fill: MeowTheme.bgSurfaceSoft(scheme, style: themeStyle),
+                primaryText: MeowTheme.ink1(scheme, style: themeStyle),
+                secondaryText: MeowTheme.ink2(scheme, style: themeStyle),
+                border: MeowTheme.hairline(scheme, style: themeStyle),
                 isNeutral: true
             )
         }
@@ -620,10 +733,10 @@ private struct IndustryHeatmapGrid: View {
         return HStack(spacing: 8) {
             Text("净流出")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(MeowTheme.ink2(scheme))
+                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
 
             HStack(spacing: 3) {
-                ForEach([outflowStrong, outflowMild, MeowTheme.bgSurfaceSoft(scheme), inflowMild, inflowStrong], id: \.self) { color in
+                ForEach([outflowStrong, outflowMild, MeowTheme.bgSurfaceSoft(scheme, style: themeStyle), inflowMild, inflowStrong], id: \.self) { color in
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(color)
                         .frame(width: 14, height: 10)
@@ -632,14 +745,14 @@ private struct IndustryHeatmapGrid: View {
 
             Text("净流入")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(MeowTheme.ink2(scheme))
+                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(MeowTheme.bgSurface(scheme))
+                .fill(MeowTheme.bgSurface(scheme, style: themeStyle))
         )
     }
 }

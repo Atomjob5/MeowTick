@@ -16,7 +16,10 @@ private enum ResampleFreq: String, CaseIterable, Identifiable {
 
 struct TrendsView: View {
     @Environment(RadarStore.self) private var store
+    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(AppPreferences.self) private var prefs
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
 
     @State private var mode: TrendsMode = .dailyShare
     @State private var freq: ResampleFreq = .weekly
@@ -28,15 +31,21 @@ struct TrendsView: View {
     @State private var focusedSeries: String?
     @State private var isLoading = false
 
+    private var isWatchMode: Bool {
+        prefs.workspaceMode == .watchPool
+    }
+
     private var availableIndustries: [IndustryItem] {
-        store.snapshot.industries
+        isWatchMode ? watchStore.industryItems : store.snapshot.industries
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 headerBar
-                modeSegmented
+                if !isWatchMode {
+                    modeSegmented
+                }
                 industryPickerStrip
                 chartCard
                 summaryListCard
@@ -45,11 +54,17 @@ struct TrendsView: View {
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
-        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .navigationBarHidden(true)
-        .task(id: "\(mode.rawValue)-\(range.rawValue)-\(selectedIndustries.joined(separator: ","))") {
-            if selectedIndustries.isEmpty {
+        .task(id: "\(prefs.workspaceMode.rawValue)-\(mode.rawValue)-\(range.rawValue)-\(selectedIndustries.joined(separator: ","))") {
+            let validSet = Set(availableIndustries.map(\.industry))
+            if selectedIndustries.isEmpty || selectedIndustries.allSatisfy({ !validSet.contains($0) }) {
                 selectedIndustries = Array(availableIndustries.prefix(4).map(\.industry))
+            } else {
+                selectedIndustries = selectedIndustries.filter { validSet.contains($0) }
+            }
+            if isWatchMode && mode != .dailyShare {
+                mode = .dailyShare
             }
             selectedIndex = nil
             await loadChartData()
@@ -60,8 +75,16 @@ struct TrendsView: View {
         HStack {
             Text("走势")
                 .font(.system(size: 26, weight: .bold, design: .rounded))
-                .foregroundStyle(MeowTheme.ink1(scheme))
+                .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
             Spacer()
+            if isWatchMode {
+                Text("ETF 关注 · 行业总份额")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(MeowTheme.accentBg(scheme, style: themeStyle)))
+            }
         }
     }
 
@@ -77,12 +100,12 @@ struct TrendsView: View {
                 } label: {
                     Text(m.rawValue)
                         .font(.system(size: 13, weight: isActive ? .semibold : .medium))
-                        .foregroundStyle(isActive ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
+                        .foregroundStyle(isActive ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink2(scheme, style: themeStyle))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
                         .background(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(isActive ? MeowTheme.bgSurface(scheme) : Color.clear)
+                                .fill(isActive ? MeowTheme.bgSurface(scheme, style: themeStyle) : Color.clear)
                                 .shadow(color: isActive ? Color(hex: 0x1A2B24, opacity: 0.06) : .clear, radius: 4, y: 2)
                         )
                 }
@@ -92,7 +115,7 @@ struct TrendsView: View {
         .padding(3)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(MeowTheme.bgSurfaceSoft(scheme))
+                .fill(MeowTheme.bgSurfaceSoft(scheme, style: themeStyle))
         )
     }
 
@@ -119,18 +142,18 @@ struct TrendsView: View {
                             } label: {
                                 Text(f.rawValue)
                                     .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                                    .foregroundStyle(active ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
+                                    .foregroundStyle(active ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink2(scheme, style: themeStyle))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4.5)
                                     .background(
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(active ? MeowTheme.bgSurface(scheme) : Color.clear)
+                                            .fill(active ? MeowTheme.bgSurface(scheme, style: themeStyle) : Color.clear)
                                     )
                             }
                         }
                     }
                     .padding(2.5)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(MeowTheme.bgSurfaceSoft(scheme)))
+                    .background(RoundedRectangle(cornerRadius: 10).fill(MeowTheme.bgSurfaceSoft(scheme, style: themeStyle)))
 
                     Spacer()
                 }
@@ -139,13 +162,13 @@ struct TrendsView: View {
             if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 210)
-            } else if mode == .dailyShare {
+            } else if isWatchMode || mode == .dailyShare {
                 dailyMultiLineChart
             } else {
                 periodMultiLineChart
             }
 
-            if mode == .dailyShare {
+            if isWatchMode || mode == .dailyShare {
                 ChartRangeBar(selection: $range)
             }
         }
@@ -347,9 +370,10 @@ struct TrendsView: View {
 
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(selectedIndustries.enumerated()), id: \.element) { idx, indName in
-                if let item = store.industryItem(named: indName) {
+                let item = isWatchMode ? watchStore.industryItem(named: indName) : store.industryItem(named: indName)
+                if let item {
                     if idx > 0 {
-                        Divider().overlay(MeowTheme.hairline(scheme)).padding(.horizontal, 15)
+                        Divider().overlay(MeowTheme.hairline(scheme, style: themeStyle)).padding(.horizontal, 15)
                     }
                     let pointAtDate = activeDate.flatMap { d in
                         dailyChartPoints.first { $0.series == indName && $0.date == d }
@@ -360,23 +384,23 @@ struct TrendsView: View {
                             .frame(width: 8, height: 8)
                         Text(item.industry)
                             .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(MeowTheme.ink1(scheme))
+                            .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
                             if let p = pointAtDate {
                                 Text(String(format: "%.1f亿份", p.valueYi))
                                     .meowNumeric(13.5, weight: .semibold)
-                                    .foregroundStyle(MeowTheme.ink1(scheme))
+                                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                                 Text("\(ChartAxisHelper.axisDateLabel(p.date)) 总份额")
                                     .meowNumeric(11, weight: .medium)
-                                    .foregroundStyle(MeowTheme.sage(scheme))
+                                    .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                             } else {
                                 Text(CNFormatter.formatShares(item.totalShare))
                                     .meowNumeric(13.5, weight: .semibold)
-                                    .foregroundStyle(MeowTheme.ink1(scheme))
-                                Text("国家队占比 \(CNFormatter.formatPercent(item.ntRatio))")
+                                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+                                Text("\(isWatchMode ? "占关注池" : "国家队占比") \(CNFormatter.formatPercent(item.ntRatio))")
                                     .meowNumeric(11, weight: .medium)
-                                    .foregroundStyle(MeowTheme.ink2(scheme))
+                                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                             }
                         }
                     }
@@ -407,10 +431,14 @@ struct TrendsView: View {
         isLoading = true
         defer { isLoading = false }
 
-        if mode == .dailyShare {
+        if isWatchMode || mode == .dailyShare {
             var nextMap: [String: [IndustryDailyPoint]] = [:]
             for ind in selectedIndustries {
-                nextMap[ind] = await store.loadIndustryDailyTrends(industry: ind, range: range)
+                if isWatchMode {
+                    nextMap[ind] = await watchStore.loadIndustryDailyTrends(industry: ind, range: range)
+                } else {
+                    nextMap[ind] = await store.loadIndustryDailyTrends(industry: ind, range: range)
+                }
             }
             dailySeriesMap = nextMap
         } else {

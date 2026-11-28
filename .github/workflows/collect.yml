@@ -10,12 +10,16 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "采集模式：daily=每日增量；init=初始化/全量"
+        description: "采集模式：daily=每日增量；init=初始化/全量；backfill_codes=按需单标的回填"
         type: choice
         default: daily
-        options: [daily, init]
+        options: [daily, init, backfill_codes]
       start:
         description: "init 模式的起始日 YYYY-MM-DD（留空用默认 2016-01-01）"
+        required: false
+        default: ""
+      codes:
+        description: "backfill_codes 模式的 ETF 代码列表（逗号分隔 6 位代码）"
         required: false
         default: ""
 
@@ -52,6 +56,8 @@ jobs:
             else
               python collector/init.py
             fi
+          elif [ "${{ github.event.inputs.mode }}" = "backfill_codes" ]; then
+            python collector/daily.py --backfill-codes "${{ github.event.inputs.codes }}"
           else
             python collector/daily.py $STRICT
           fi

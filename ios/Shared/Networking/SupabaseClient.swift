@@ -144,6 +144,152 @@ public actor SupabaseClient {
         return rows
     }
 
+    // MARK: - v4 Watch Pool (ETF 关注)
+
+    public func fetchWatchSnapshot() async throws -> (snapshot: WatchPoolSnapshot, latencyMs: Int) {
+        try await request(
+            path: "/rest/v1/rpc/get_watch_snapshot",
+            method: "POST",
+            body: Data("{}".utf8)
+        )
+    }
+
+    public func fetchWatchIndustryDailyTrends(industry: String? = nil, since: String? = nil) async throws -> [IndustryDailyPoint] {
+        var query = [
+            URLQueryItem(name: "select", value: "industry,trade_date,total_share,num_etfs,daily_members"),
+            URLQueryItem(name: "order", value: "trade_date.asc"),
+        ]
+        if let industry, !industry.isEmpty {
+            query.append(URLQueryItem(name: "industry", value: "eq.\(industry)"))
+        }
+        if let since, !since.isEmpty {
+            query.append(URLQueryItem(name: "trade_date", value: "gte.\(since)"))
+        }
+        return try await fetchAllPages(path: "/rest/v1/watch_industry_daily_trends", baseQuery: query)
+    }
+
+    public func verifyWatchAdminToken(_ token: String) async throws -> Bool {
+        let resp: WatchMutationResponse = try await callWatchPoolFunction(
+            token: token,
+            payload: ["action": "verify_token"]
+        )
+        return resp.ok == true
+    }
+
+    public func upsertWatchIndustry(
+        token: String,
+        oldIndustry: String? = nil,
+        industry: String,
+        displayOrder: Int? = nil
+    ) async throws -> WatchMutationResponse {
+        var payload: [String: Any] = [
+            "action": "upsert_industry",
+            "industry": industry,
+        ]
+        if let oldIndustry, !oldIndustry.isEmpty {
+            payload["old_industry"] = oldIndustry
+        }
+        if let displayOrder {
+            payload["display_order"] = displayOrder
+        }
+        return try await callWatchPoolFunction(token: token, payload: payload)
+    }
+
+    public func deleteWatchIndustry(
+        token: String,
+        industry: String,
+        migrateTo: String? = nil
+    ) async throws -> WatchMutationResponse {
+        var payload: [String: Any] = [
+            "action": "delete_industry",
+            "industry": industry,
+        ]
+        if let migrateTo, !migrateTo.isEmpty {
+            payload["migrate_to"] = migrateTo
+        }
+        return try await callWatchPoolFunction(token: token, payload: payload)
+    }
+
+    public func reorderWatchIndustries(token: String, orderedIndustries: [String]) async throws -> WatchMutationResponse {
+        try await callWatchPoolFunction(
+            token: token,
+            payload: [
+                "action": "reorder_industries",
+                "ordered_industries": orderedIndustries,
+            ]
+        )
+    }
+
+    public func importNTIndustries(
+        token: String,
+        industries: [String],
+        includeEtfs: Bool
+    ) async throws -> WatchMutationResponse {
+        try await callWatchPoolFunction(
+            token: token,
+            payload: [
+                "action": "import_nt_industries",
+                "industries": industries,
+                "include_etfs": includeEtfs,
+            ]
+        )
+    }
+
+    public func lookupWatchETF(token: String, code: String) async throws -> WatchETFLookupResult {
+        try await callWatchPoolFunction(
+            token: token,
+            payload: [
+                "action": "lookup_etf",
+                "code": code,
+            ]
+        )
+    }
+
+    public func upsertWatchETF(
+        token: String,
+        code: String,
+        industry: String,
+        name: String? = nil,
+        close: Double? = nil
+    ) async throws -> WatchMutationResponse {
+        var payload: [String: Any] = [
+            "action": "upsert_etf",
+            "code": code,
+            "industry": industry,
+        ]
+        if let name, !name.isEmpty {
+            payload["name"] = name
+        }
+        if let close {
+            payload["close"] = close
+        }
+        return try await callWatchPoolFunction(token: token, payload: payload)
+    }
+
+    public func deleteWatchETF(token: String, code: String) async throws -> WatchMutationResponse {
+        try await callWatchPoolFunction(
+            token: token,
+            payload: [
+                "action": "delete_etf",
+                "code": code,
+            ]
+        )
+    }
+
+    private func callWatchPoolFunction<T: Decodable>(
+        token: String,
+        payload: [String: Any]
+    ) async throws -> T {
+        let bodyData = try JSONSerialization.data(withJSONObject: payload)
+        let (decoded, _): (T, Int) = try await request(
+            path: "/functions/v1/watch-pool",
+            method: "POST",
+            extraHeaders: ["X-Admin-Token": token],
+            body: bodyData
+        )
+        return decoded
+    }
+
     // MARK: - Private Request Helpers
 
     private func fetchAllPages<T: Decodable>(
@@ -171,6 +317,7 @@ public actor SupabaseClient {
         path: String,
         method: String,
         queryItems: [URLQueryItem] = [],
+        extraHeaders: [String: String] = [:],
         body: Data? = nil
     ) async throws -> (T, Int) {
         let config = configProvider()
@@ -191,6 +338,9 @@ public actor SupabaseClient {
         req.setValue(config.anonKey, forHTTPHeaderField: "apikey")
         req.setValue("Bearer \(config.anonKey)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        for (k, v) in extraHeaders {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
         if let body {
             req.httpBody = body
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")

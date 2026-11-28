@@ -125,3 +125,22 @@ def test_succeeded_today_and_dry_run():
     assert dry.upsert_rows("etfs", [{"code": "510300"}], on_conflict="code") == 1
     assert dry.succeeded_today("2026-11-27") is False
     assert dry.has_collector_runs() is False
+
+
+def test_watch_pool_rpc_and_backfill_dry_run(monkeypatch):
+    fake_sess = _FakeSession([
+        _FakeResp(200, payload=[{"code": "588000", "industry": "科创宽基", "sync_status": "pending_backfill"}], text="[...]"),
+        _FakeResp(200, payload={"num_etfs": 1, "num_industries": 1, "total_market_value": 100.0}, text="{...}"),
+    ])
+    store = SupabaseStore(url="https://demo.supabase.co", service_role_key="secret", session=fake_sess)
+    watch = store.get_watch_etfs()
+    assert len(watch) == 1 and watch[0]["code"] == "588000"
+    res = store.call_rpc("recompute_watch_aggregates")
+    assert res["num_etfs"] == 1
+    _, rpc_url, _ = fake_sess.calls[1]
+    assert rpc_url == "https://demo.supabase.co/rest/v1/rpc/recompute_watch_aggregates"
+
+    monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-27", {"588000": {"name": "科创50ETF", "share": 1e9}}))
+    monkeypatch.setattr(collect, "collect_prices", lambda etfs, beg="0", cap_date=None: {"588000": [["2026-11-27", 1.084]]})
+    monkeypatch.setattr(collect, "backfill_share_history", lambda etfs, td, sd, existing_by_code=None: {"588000": [["2026-11-27", 1e9]]})
+    assert collect.run_backfill_codes(["588000", "bad", "588000"], start_date="2026-11-20", dry_run=True) is True

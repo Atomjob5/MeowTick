@@ -1,8 +1,9 @@
-# 喵票（MeowTick）详细设计报告（终版）
+# 喵票（MeowTick）详细设计报告（v4 · 双模式雷达版）
 
-> **项目定位**：面向 iOS 的“国家队”ETF 持仓与行业资金动向雷达应用
+> **项目定位**：面向 iOS 的“国家队”与自建关注池双模式 ETF 资金动向雷达应用
 > **参考基准**：[etf-radar](file:///Users/chenzhenkai/dev/codex/MeowTick/etf-radar)（H-Jett 开源版本）
 > **Slogan**：*“瞄一眼大资金的票”*
+> **版本演进说明**：**v3（M1–M4，国家队雷达基础版）**已全部落地并上线；**v4（M5–M8）**在完全保留原有国家队统计逻辑不变的前提下，新增独立的 **「ETF 关注」** 入口（蓝系小清新配色 + 液态玻璃模式切换 + 云端行业/ETF 自主维护）。
 
 ---
 
@@ -12,12 +13,12 @@
 
 | 决策维度 | 最终锁定方案 | 核心价值与考量 |
 | :--- | :--- | :--- |
-| **后端与托管架构** | **GitHub Actions + Supabase（Postgres 关系表 + 轻量化视图/RPC）** | 每个交易日 Actions 自动采集并 `UPSERT` 写入 Postgres，**免费版天然保活不休眠**；iOS 零第三方 SDK，通过系统代理直连 Supabase PostgREST/RPC + 本地磁盘缓存离线兜底 |
-| **账号与本地数据** | **免登录，自选存本地（`SwiftData`）** | 打开即用，无注册门槛；个人自选与偏好配置完全存于本地设备 |
+| **后端与托管架构** | **GitHub Actions + Supabase（Postgres 关系表 + 轻量化视图/RPC + Edge Function）** | 每个交易日 Actions 自动采集并 `UPSERT` 写入 Postgres，**免费版天然保活不休眠**；iOS 零第三方 SDK，通过系统代理直连 Supabase PostgREST/RPC + 本地磁盘缓存离线兜底 |
+| **账号与本地数据** | **免登录，本地单标的自选（`SwiftData`）+ 云端「ETF 关注」管理口令（`Keychain`）** | 打开即用，无注册门槛；个人本地盯盘自选存本机，「ETF 关注」行业与标的池通过管理员口令经 Edge Function 安全写入云端 |
 | **目标系统与签名** | **iOS 26.0+**（真机实测 **iOS 27.2.1**）+ **免费个人 Apple ID** | 原生 Liquid Glass 与 Swift 6；7 天周期覆盖续签（保留本地自选与小组件配置） |
 | **桌面与锁屏小组件** | **W1 零 App Group 架构**（Small 2×2 + Medium 4×2 + 锁屏矩形） | 严格规避免费账号不支持 `App Groups` 的限制；小组件独立直连 `get_widget_signals()` RPC（约 12 KB）并支持 `AppIntent` 长按配置 |
 | **上游口径一致性** | **100% 沿用 `H-Jett/etf-radar` 原始口径** | 保留原有 34 类行业分类、5 大机构分组及 `"证金"` 关键词规则**不做修改**，确保与原项目数字完全对齐 |
-| **UI / UX 设计方案** | **方案三：晨雾鼠尾草 × 轻盈手账雷达**（附**柔暗森系夜间模式**） | 由工作区 4 个专业设计 Skill 联合重塑：清透晨雾浅色基底 + 鼠尾草青 + 异动横向滑卡 + 布局 A 空气悬浮卡片流 |
+| **UI / UX 设计方案** | **双模式主题：晨雾鼠尾草（ETF 国家队）× 晴空小清新蓝（ETF 关注）**（均配柔暗夜间模式） | 由工作区 4 个专业设计 Skill 联合重塑；右上角升级为原生 Liquid Glass 切换按钮，一键在「ETF 国家队」与「ETF 关注」间切换，不污染原有统计逻辑 |
 
 ---
 
@@ -377,3 +378,262 @@ sequenceDiagram
 > **最终确认即可开工**：
 > * 请确认上述 **Supabase Postgres/RPC 架构** 与 **方案三（晨雾鼠尾草 × 柔暗森系）5 组 UI 效果图** 是否已完全符合你的预期？
 > * 确认后，我会保持 `/Users/chenzhenkai/dev/codex/MeowTick/etf-radar` 仅作只读参考，并在工作区根目录按 **M1 → M4** 正式开始编写代码（M1 阶段结束时会为你提供一键执行的 Supabase SQL 初始化脚本与 GitHub Secrets 配置指引）。
+
+---
+
+## 9. v4 架构演进详设：双模式雷达（「ETF 国家队」×「ETF 关注」）与自主维护
+
+> **设计背景**：由于国家队持仓统计依赖半年报/年报十大人动态识别与严格的基准口径，直接在原库上人工增删行业或 ETF 会导致持仓合计、国家队占比与历史报告期点位严重混乱。因此 **v4 采用「平行隔离架构」**——完全保留原有国家队数据与采集口径不动，新增一套不含国家队统计口径的 **「ETF 关注」** 独立工作区。
+
+### 9.1 核心设计原则与拍板结论
+
+| 演进维度 | 最终锁定方案 | 说明 |
+| :--- | :--- | :--- |
+| **口径隔离原则** | **国家队表与关注池表完全物理隔离** | 原 `industries`、`etfs`、`etf_holder_periods`、`industry_daily_trends` 与 `get_radar_snapshot()` **保持 100% 只读不变**；关注池独立使用 `watch_industries`、`watch_etfs`、`watch_industry_daily_trends`，仅复用共享行情客观事实表 `etf_daily_series` |
+| **首页右上角切换入口** | **移除 `MM-DD 盘后更新` 提示胶囊，改为 iOS 26 原生液态玻璃切换按钮** | 点击弹出双选项菜单：**「ETF 国家队」** 与 **「ETF 关注」**；最近行情日与同步状态保留在「设置 → 采集与同步」查看 |
+| **视觉主题联动** | **「ETF 国家队」保持晨雾鼠尾草绿；切入「ETF 关注」整套切换为「晴空小清新蓝」** | 覆盖顶部雷达徽标、Hero 卡片渐变、胶囊控件、图表主色、进度条与底部 Liquid Glass Tab Bar `.tint(...)` |
+| **底部导航栏组织** | **保留 4 Tab：`雷达` / `走势` / `自选` / `设置`** | 顶部叫 **「ETF 关注」**，底部本地标的核心盯盘 Tab 保留叫 **「自选」**，二者命名清晰不冲突，两个模式下均可正常浏览 |
+| **维护入口位置** | **始终在「设置」页展示「ETF 关注维护」分组** | 不受当前首页所处模式限制，包含：**行业维护**（支持单笔增删改排序 + 从国家队行业批量多选导入）、**ETF 维护**（支持单笔录入 6 位 ETF 代码自动识别与添加） |
+| **云端存储与安全** | **路线 A：Supabase 独立表 + Edge Function + 管理员口令（Keychain）** | 复用 GitHub Actions 每日全市场份额抓取免费续更自定义 ETF；新增库外 ETF 自动触发 Actions 单标的快速回填（约 15–30 秒） |
+
+---
+
+### 9.2 双模式指标口径对照表
+
+切入 **「ETF 关注」** 后，界面框架、排序（按规模 / 按增量）、`¥ / %` 切换、全部行业页及热力图均可无缝复用，仅将依赖“国家队持仓报告期”的字段自然映射为**全市场真实基金规模口径**：
+
+| 页面 / 模块 | 「ETF 国家队」模式 | 「ETF 关注」模式 |
+| :--- | :--- | :--- |
+| **Top Bar 右侧按钮** | 液态玻璃图标菜单（当前：翠绿徽章 / 盾牌） | 液态玻璃图标菜单（当前：晴空蓝星标/望远镜） |
+| **Hero 卡片标题与大字** | `国家队 ETF 持仓总市值`（`∑ nt_amount × close`） | `关注 ETF 基金总规模`（`∑ total_share × close`） |
+| **Hero 副指标行** | `N 只标的 | M 个行业 | YYYY-MM-DD 报` | `N 只标的 | M 个行业 | MM-DD 盘后口径` |
+| **Hero 机构筛选条** | 展示 `全部 / 中央汇金 / 汇金资管 / 社保基金 / 证金公司 / 养老基金` | **隐藏机构筛选条**（卡片更紧凑通透） |
+| **今日资金异动** | 命中 4 条异动规则（含 `报告期新进`）的国家队行业 | 命中**前 3 条客观份额/资金异动规则**的自建行业（单日份额 $\ge 3\%$ 且前日 $\ge 1$ 亿份 / 单日净流 $\ge 1$ 亿 / 5 日 $\ge 8\%$） |
+| **行业列表 / 热力图** | 主金额=`nt_value`；副进度条=`国家队占比`；右下方支持 `¥` 日净流 / `%` 较上日变动切换；支持 `市值/增量` 排序 | 主金额=`market_value`（行业总规模）；副进度条=`占关注总规模比例`；同样支持 `¥ / %` 切换与 `规模/增量` 排序 |
+| **走势 Tab** | 顶部显示分段切换：`行业总份额` \| `报告期持仓` | **隐藏 `报告期持仓`**，直接展示关注池「行业总份额」（保留 `日/周/月` + 7 周期滑动条 + 十字准星） |
+| **行业详情 / ETF 详情** | 展示国家队持仓份额、报告期占比、十大持有人（高亮国家队席位） | 展示基金总规模、日净流、10日/近7年日频份额走势与收盘价；底部「十大持有人」卡片可选保留公开披露信息或展示份额/规模结构 |
+
+---
+
+### 9.3 「ETF 关注」蓝系小清新 Design Token 表（晴空薄荷蓝 Light / 柔暗深海蓝 Dark）
+
+保持与方案三同源的“轻盈手账”低饱和通透感与 WCAG AA 对比度（正文 $\ge 5.2:1$），仅将主品牌色系由鼠尾草绿平稳替换为晴空小清新蓝：
+
+| Token 角色 | 晴空小清新蓝（Light · 关注模式） | 柔暗深海蓝（Dark · 关注模式） | 说明与视觉对比 |
+| :--- | :--- | :--- | :--- |
+| **主画布** `bg.canvas` | `#F2F7FC` | `#0D141C` | 极浅晴空雾蓝纸面 / 深海夜空暗底，无刺眼冷白或纯黑 |
+| **悬浮卡面** `bg.surface` | `#FFFFFF`（阴影 `rgba(22,42,66,0.06)`） | `#141F2B`（高光描边 `rgba(236,243,250,0.08)`） | 沿用 `AiryCardModifier`，柔和蓝色系扩散影 |
+| **次级表面** `bg.surfaceSoft` | `#E7F0FA` | `#1B2A3A` | 胶囊控件底色、空态占位、进度条轨道 |
+| **Hero 氛围底** `bg.hero` | `#DFEEFC → #F0F6FC` | `#16283B → #101B27` | 晴空冰川蓝渐层，右上角嵌 9% 透明猫耳雷达水印 |
+| **Hero 描边** `heroBorder` | `rgba(43,116,212,0.18)` | `rgba(88,166,255,0.22)` | 极细同色系柔光描边 |
+| **主 / 次 / 弱文字** `ink.1 / 2 / 3` | `#162638` / `#546B82` / `#8297AD` | `#ECF3FA` / `#8DA4BC` / `#5B728A` | 带海盐蓝灰基调的墨色文本，保证长时间阅读不疲劳 |
+| **品牌主色** `brand.accent` | `#2B74D4`（底 `#E6F1FC`） | `#58A6FF`（底 `rgba(88,166,255,0.16)`） | 用于图标、选中胶囊、`¥/%` 切换、TabBar 高亮及折线图主色 |
+| **A 股涨跌 / 语义色** | 保持珊瑚红 `#DF4F52` 与青松绿 `#229970` 不变 | 保持 `#F26468` 与 `#35C996` 不变 | 金融语义色必须稳定，不随蓝绿主题漂移导致看盘误判 |
+
+> **工程重构方式**：在 [MeowTheme.swift](file:///Users/chenzhenkai/dev/codex/MeowTick/ios/MeowTick/DesignSystem/MeowTheme.swift) 中引入 `enum RadarThemeStyle { case sageGreen, skyBlue }`，由当前激活的工作区模式（`ETF 国家队` → `.sageGreen`，`ETF 关注` → `.skyBlue`）统一注入；保留现有 `MeowTheme.sage(...)` 默认签名或提供带 `style:` 重载，确保增量改造零破坏。
+
+---
+
+### 9.4 系统架构与数据流图（路线 A）
+
+```mermaid
+flowchart TD
+    subgraph Client["iOS 26/27 客户端"]
+        SW["右上角 Liquid Glass 模式切换 (ETF 国家队 / ETF 关注)"]
+        VIEW["雷达 / 走势 / 详情 (按模式自动切鼠尾草绿或晴空蓝)"]
+        MAINT["设置 -> ETF 关注维护 (行业维护 / ETF 维护 + 口令 Keychain)"]
+    end
+
+    subgraph Supabase["Supabase 后端"]
+        EF["Edge Function: watch-pool (校验 X-Admin-Token)"]
+        CFG["隔离配置与汇总表: watch_industries / watch_etfs / watch_industry_daily_trends"]
+        SERIES["共享行情事实表: etf_daily_series (全市场收盘价与总份额)"]
+        NT["原有国家队只读表: industries / etfs / etf_holder_periods (严格不变)"]
+        RPC["SQL RPC: recompute_watch_aggregates() / get_watch_snapshot()"]
+    end
+
+    subgraph CI["GitHub Actions 采集器"]
+        DAILY["每日定时 daily.py (顺手更新 watch_etfs)"]
+        BACKFILL["按需触发 backfill_codes (新录入库外 ETF 15-30s 回填)"]
+    end
+
+    SW --> VIEW
+    VIEW -->|"只读 RPC: get_watch_snapshot()"| RPC
+    MAINT -->|"HTTPS + X-Admin-Token"| EF
+    EF -->|"写入/导入行业与 ETF"| CFG
+    EF -->|"即时触发重算"| RPC
+    EF -.->|"仅库外新 ETF 触发 workflow_dispatch"| BACKFILL
+    SERIES --> RPC
+    RPC --> CFG
+    NT -->|"批量导入国家队行业时只读引用"| EF
+    DAILY --> SERIES
+    DAILY --> CFG
+    BACKFILL --> SERIES
+    BACKFILL --> CFG
+```
+
+#### 单笔录入 ETF 时序图
+
+```mermaid
+sequenceDiagram
+    participant U as "用户 (设置 -> ETF 维护)"
+    participant App as "MeowTick iOS App"
+    participant EF as "Edge Function (watch-pool)"
+    participant DB as "Supabase Postgres"
+    participant GHA as "GitHub Actions (backfill_codes)"
+
+    U->>App: "输入 6 位代码 (如 588000)"
+    App->>EF: "POST { action: 'lookup_etf', code: '588000' }"
+    EF->>DB: "先查 etfs / etf_daily_series"
+    alt 库内已有数据
+        EF-->>App: "秒回名称、交易所与最新价 (historyReady: true)"
+    else 库外新标的
+        EF->>EF: "实时请求新浪/东财行情接口解析名称与最新价"
+        EF-->>App: "返回名称与最新价 (historyReady: false)"
+    end
+    U->>App: "选择归属行业并点击添加"
+    App->>EF: "POST { action: 'upsert_etf', code, name, industry }"
+    alt 库内已有 etf_daily_series
+        EF->>DB: "写入 watch_etfs (sync_status='synced') + recompute_watch_aggregates()"
+        EF-->>App: "立即返回成功，App 刷新即可看全部历史走势"
+    else 库外新标的
+        EF->>DB: "写入 watch_etfs (sync_status='pending_backfill')"
+        EF-->>GHA: "异步调用 GitHub workflow_dispatch (mode=backfill_codes)"
+        EF-->>App: "返回已加入并标记同步中"
+        GHA->>DB: "15-30秒内拉取 K 线/份额写入 etf_daily_series 并重算 watch_etfs -> synced"
+    end
+```
+
+---
+
+### 9.5 Supabase 增量表结构与 RPC 设计（`supabase/migrations/002_watch_pool_schema.sql`）
+
+以下对象均独立于 v3 的国家队表，不修改原有表结构、视图或 `get_radar_snapshot()` / `get_widget_signals()`：
+
+#### 1. 新增表结构（3 张表）
+
+| 表名 | 主键 / 约束 | 核心字段 | 用途与说明 |
+| :--- | :--- | :--- | :--- |
+| `public.watch_industries` | `industry TEXT PRIMARY KEY` | `id SERIAL UNIQUE`, `display_order INT DEFAULT 999`, `icon_symbol TEXT`, `tint_hex TEXT`, `num_etfs INT`, `daily_members INT`, `market_value DOUBLE PRECISION`, `nt_ratio_share DOUBLE PRECISION`（占关注总规模比例）, `total_share DOUBLE PRECISION`, `delta_share_1d`, `delta_share_1d_pct`, `est_net_flow_1d`, `delta_share_5d_pct`, `sparkline_10d DOUBLE PRECISION[]`, `is_anomaly BOOLEAN`, `anomaly_reason TEXT`, `updated_at TIMESTAMPTZ` | 存储关注池自定义行业配置与最新聚合指标（支持热力图、排序、`¥/%` 切换与异动条） |
+| `public.watch_etfs` | `code TEXT PRIMARY KEY` | `name TEXT NOT NULL`, `exchange TEXT CHECK (exchange IN ('sh','sz'))`, `industry TEXT NOT NULL REFERENCES public.watch_industries(industry) ON UPDATE CASCADE ON DELETE RESTRICT`, `index_name TEXT DEFAULT ''`, `close`, `total_share`, `market_value`, `delta_share_1d`, `delta_share_1d_pct`, `est_net_flow_1d`, `delta_share_5d_pct`, `delta_share_20d_pct`, `sparkline_10d DOUBLE PRECISION[]`, `is_anomaly BOOLEAN`, `anomaly_tags TEXT[]`, `sync_status TEXT CHECK (sync_status IN ('synced','pending_backfill','error'))`, `sync_error TEXT`, `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ` | 存储关注池 ETF 清单与最新衍生信号；支持改名自动级联、删除行业防误删校验 |
+| `public.watch_industry_daily_trends` | `PRIMARY KEY (industry, trade_date)` | `total_share DOUBLE PRECISION`, `num_etfs INT`, `daily_members INT` | 支撑关注模式「走势」Tab 行业日/周/月曲线与重算联动 |
+
+> **共享表复用**：单只 ETF 的多年历史价格与日总份额继续复用 `public.etf_daily_series (code, trade_date)`，App 进入任意 ETF 详情页（无论国家队还是关注池）查询路径完全一致，零数据冗余。
+
+#### 2. 安全策略（RLS）与 SQL RPC
+
+- **RLS 策略**：3 张新表全部启用 `ROW LEVEL SECURITY`，仅向 `anon`、`authenticated` 开放 `SELECT`，**禁止客户端直接 `INSERT / UPDATE / DELETE`**；写入与重算仅允许持有 `service_role` 的 Edge Function 与 GitHub Actions 执行。
+- **`get_watch_snapshot()`（只读 JSONB RPC，约 10–25 KB）**：
+  - 返回 `{ meta: { trade_date, prev_trade_date, num_etfs, num_industries, total_market_value, net_flow_1d_yuan, anomaly_industry_count, generated_at_iso }, industries, etfs }`；
+  - 供 iOS 客户端启动和切换模式时单请求加载并本地磁盘缓存（`watch_snapshot_v1`）。
+- **`recompute_watch_aggregates()`（`SECURITY DEFINER` SQL RPC，仅 `service_role` 可调）**：
+  - 当用户在 App 内新增/移动/删除行业或对库内已有 ETF 进行增删改时，直接基于 `watch_etfs` 与 `etf_daily_series` 在数据库内完成毫秒级重算：
+    1. 更新每只 `watch_etfs` 的 `close`、`total_share`、`market_value`、`delta_share_1d`、`delta_share_1d_pct`、`est_net_flow_1d`、`delta_share_5d_pct`、`delta_share_20d_pct`、`sparkline_10d` 与前 3 条异动判定；
+    2. 聚合更新 `watch_industries` 的 `num_etfs`、`market_value`、`total_share`、`delta_share_1d`、`delta_share_1d_pct`、`est_net_flow_1d`、`sparkline_10d` 与 `is_anomaly`；
+    3. 重建受影响行业的 `watch_industry_daily_trends`（遵循 `MIN_DAILY_POINTS = 5` 口径，确保改完行业后「走势」Tab 立即准确）。
+
+---
+
+### 9.6 Edge Function 鉴权与 API 契约（`supabase/functions/watch-pool/index.ts`）
+
+#### 1. 鉴权设计
+- 在 Supabase Project Secrets 配置：
+  - `MEOWTICK_ADMIN_TOKEN`：用户自定义的维护管理口令；
+  - `GITHUB_PAT` / `GITHUB_REPO`（如 `Atomjob5/MeowTick`）：可选，仅在录入“国家队库外全新 ETF”时用于触发单标的快速回填 Workflow。
+- iOS 客户端将用户输入的口令存入 **iOS Keychain**（`AdminTokenStore`），请求头携带 `X-Admin-Token`，Edge Function 使用常量时间比对验证通过后再以 `service_role` 客户端执行操作。
+
+#### 2. Action 接口清单
+
+| `action` | 请求参数 | 核心行为与返回值 |
+| :--- | :--- | :--- |
+| `verify_token` | 无（仅校验 Header） | 验证口令是否有效，返回 `{ ok: true }` 或 `401` |
+| `upsert_industry` | `{ old_industry?, industry, display_order?, icon_symbol?, tint_hex? }` | 新建或重命名行业（重命名时外键 `ON UPDATE CASCADE` 自动更新关联 ETF 归属）并调用 `recompute_watch_aggregates()` |
+| `delete_industry` | `{ industry, migrate_to? }` | 若行业下仍有 ETF 且未传 `migrate_to`，返回提示需要迁移目标；传入 `migrate_to` 时先把关联 ETF 迁移至目标行业再删除并重算 |
+| `reorder_industries` | `{ ordered_industries: [String] }` | 批量更新 `display_order`，即时生效 |
+| `import_nt_industries` | `{ industries: [String], include_etfs: Bool }` | 从 `public.industries` 批量导入所选行业（跳过已存在项）；若 `include_etfs = true`，同步把所选行业下的 `public.etfs` 写入 `watch_etfs` 并立即重算（全量历史秒级就绪） |
+| `lookup_etf` | `{ code }` | 校验 6 位代码格式并识别 `sh/sz`；优先查 `public.etfs` / `etf_daily_series`，未命中时实时请求公开行情接口（新浪/东财）返回 `{ code, name, exchange, close, history_ready, in_watch_pool }` 供界面录入前预览确认 |
+| `upsert_etf` | `{ code, industry, name? }` | 写入 `watch_etfs`。若 `etf_daily_series` 已有该标的历史数据，直接设为 `synced` 并调用 `recompute_watch_aggregates()`；否则设为 `pending_backfill` 并异步触发 GitHub Actions `backfill_codes` |
+| `delete_etf` | `{ code }` | 从 `watch_etfs` 移除指定标的，并调用 `recompute_watch_aggregates()` |
+
+---
+
+### 9.7 采集器与 GitHub Actions 增量改造
+
+1. **`collector/collect.py` 每日增量同步（`sync_watch_pool()`）**：
+   - 保持 `run_daily()` 与国家队全流程逻辑 **0 改动**，仅在每日流程末尾追加 `sync_watch_pool()`；
+   - **几乎零额外网络请求**：复用当次 `run_daily()` 已经抓下来的**全市场上交所（SSE）与深交所（SZSE）ETF 份额字典**，按 `watch_etfs` 代码列表更新当日份额、补齐当日收盘价、写入 `etf_daily_series`，并更新 `watch_etfs` / `watch_industries` / `watch_industry_daily_trends`（计算规则复用 [signals.py](file:///Users/chenzhenkai/dev/codex/MeowTick/collector/signals.py)，仅不执行国家队第 4 条规则）。
+2. **`collector/collect.py` 单标的快速回填（`run_backfill_codes(codes)`）**：
+   - 专为通过 App 新增的库外 ETF 设计：仅针对传入的 1~数只 `code`，抓取其近 5~10 年日 K（东财/新浪）、上交所近期份额或深交所 `fund_jjgm` 历史份额，以及最近一期公开基本份额/持有人；
+   - 写入 `etf_daily_series` 后调用 `recompute_watch_aggregates()` 并将 `watch_etfs.sync_status` 更新为 `synced`（全流程约 **15–30 秒**）。
+3. **`.github/workflows/collect.yml`**：
+   - `workflow_dispatch.inputs.mode` 新增 `backfill_codes` 选项，并增加 `codes` 输入参数（逗号分隔 6 位代码），定时任务保持不变。
+
+---
+
+### 9.8 iOS 交互与设置页维护流程
+
+1. **顶部模式切换与视觉联动**：
+   - 在 [RadarHomeView.swift](file:///Users/chenzhenkai/dev/codex/MeowTick/ios/MeowTick/Features/Radar/RadarHomeView.swift) 删除右上角 `11-27 盘后更新` 状态条，替换为原生 Liquid Glass 菜单按钮（`Menu` + `.glassEffect(.regular.interactive(), in: .capsule)` 或圆形按钮），点击切换 `ETF 国家队` / `ETF 关注`（持久保存至 `@AppStorage`）；
+   - 新增 `@Observable` 状态容器 `WatchPoolStore`（与现有 `RadarStore` 平行，独立维护 `watch_snapshot_v1` 磁盘缓存与刷新状态）；
+   - [TrendsView.swift](file:///Users/chenzhenkai/dev/codex/MeowTick/ios/MeowTick/Features/Trends/TrendsView.swift) 与 [RootTabView.swift](file:///Users/chenzhenkai/dev/codex/MeowTick/ios/MeowTick/App/RootTabView.swift) 根据当前模式自动绑定数据源与 `MeowTheme` 色板（鼠尾草绿 vs 晴空小清新蓝）。
+2. **设置页新增「ETF 关注维护」分组**（始终展示，位置紧邻「数据服务」下方）：
+   - **维护口令状态行**：未解锁时点击弹窗输入口令并通过 `verify_token` 校验后写入 Keychain；已解锁显示「已解锁 · 点击退出」；
+   - **「行业维护」二级页面（`WatchIndustryManageView`）**：
+     - 顶部提供两个主操作：**`+ 新建行业`**（单笔录入名称并选图标）与 **`从国家队批量导入`**（弹出多选 Sheet，勾选多个国家队行业，底部带开关 `同时导入所属国家队 ETF` 并在导入后即时展示结果）；
+     - 列表支持 **长按拖拽排序（`EditMode`）**、**点击重命名**、**左滑删除**（若该行业下有 ETF，自动弹出 Sheet 让用户选择迁移到哪个目标行业后再删除）。
+   - **「ETF 维护」二级页面（`WatchETFManageView`）**：
+     - 顶部搜索框 + 右上角 **`+ 添加 ETF`** Sheet：输入 6 位代码自动防抖调 `lookup_etf` 实时回显 ETF 名称、交易所标志（`SH`/`SZ`）、最新价及是否已具备完整历史；选择目标自定义行业后一键保存；
+     - 若新加标的触发了 `pending_backfill`，列表行展示小标签 `历史同步中…` 并支持下拉刷新自动更新为 `已同步`；
+     - 列表按自定义行业分组展示，支持点击快速切换所属行业与左滑删除。
+
+---
+
+### 9.9 v4 高保真界面效果图展示
+
+> [!TIP]
+> 以下 4 组 v4 高保真效果图均按上述「晴空小清新蓝 / 柔暗深海蓝」Token 与液态玻璃交互规范在 Retina（2×）无头浏览器中渲染而成。你可以直接打开可交互原型 [meowtick_ui_v4_watch_pool.html](./ui/meowtick_ui_v4_watch_pool.html) 查看全量页面细节。
+
+#### ① 双模式雷达首页对比（ETF 国家队 鼠尾草绿 × ETF 关注 晴空小清新蓝）
+
+![v4 双模式雷达首页对比](./ui/ui_v4_dual_mode_radar.png)
+
+* **右上角液态玻璃模式切换**：移除原有的 `11-27 盘后更新` 提示胶囊，改为 iOS 26 原生液态玻璃胶囊菜单，支持在 **「ETF 国家队」** 与 **「ETF 关注」** 之间一键切换。
+* **口径与配色随动**：切入「ETF 关注」后，全界面无缝切换至晴空小清新蓝（`#F2F7FC` 画布 + `#2B74D4` 品牌主色），Hero 卡展示「关注 ETF 基金总规模」与日净流并隐藏国家队机构筛选条；全部行业头部保留排序切换与 `¥ / %` 指标切换。
+
+---
+
+#### ② ETF 关注 · 晴空蓝热力图 & 行业总份额走势
+
+![v4 ETF 关注热力图与走势页](./ui/ui_v4_watch_trends_and_heatmap.png)
+
+* **全部行业热力图（左）**：点击雷达页 `全部行业 (6) >` 进入全量列表/热力图视图，色块随 `¥ / %` 切换与 A 股红涨绿跌实时映射；底部居中保留 `净流出 [色阶] 净流入` 图例。
+* **走势页（右）**：切到「ETF 关注」后自动隐藏依赖年报的「报告期持仓」分段，保留横向行业多选胶囊 + 弹窗、日/周/月粒度、7 周期滑动条及蓝色十字准星坐标。
+
+---
+
+#### ③ 设置页「ETF 关注维护」& 行业维护（含国家队批量多选导入）
+
+![v4 设置与行业批量导入界面](./ui/ui_v4_settings_and_maintenance.png)
+
+* **设置页维护分区（左）**：在「设置」页始终展示「ETF 关注维护」分组，包含 Keychain 维护口令状态、`行业维护` 与 `ETF 维护` 入口。
+* **行业维护与批量导入（右）**：支持单笔新建、点击改名、拖拽排序与迁移删除，并可一键弹出 **「从国家队行业批量导入」** 多选面板（已存在项自动跳过，可勾选是否同时导入所属国家队 ETF）。
+
+---
+
+#### ④ ETF 维护单笔录入代码 & 柔暗深海蓝夜间模式
+
+![v4 ETF 单笔录入与柔暗深海蓝夜间模式](./ui/ui_v4_etf_manage_and_dark_blue.png)
+
+* **单笔录入 ETF 代码（左）**：输入 6 位代码（如 `588000`）自动防抖校验沪/深交易所并实时回显标的简称与最新价；库内已有标的秒级生效，库外新标的保存后自动触发 GitHub Actions 约 20 秒历史数据回填并显示 `历史同步中…` 状态标签。
+* **柔暗深海蓝夜间模式（右）**：深海夜空暗底（`#0D141C`）+ 冰川蓝高亮（`#58A6FF`），与浅色版同源过渡，兼顾夜间复盘低眩光阅读体验。
+
+---
+
+### 9.10 v4 开发里程碑与验收标准（M5 – M8）
+
+| 阶段 | 核心交付物 | 验收标准 |
+| :--- | :--- | :--- |
+| **M5：Supabase 关注池表与重算 RPC** | `supabase/migrations/002_watch_pool_schema.sql`（3 张隔离表、RLS 只读策略、`recompute_watch_aggregates()`、`get_watch_snapshot()`） | 在 Supabase 执行迁移脚本；现有国家队表与 `get_radar_snapshot()` 零改动；手工测试 RPC 返回结构正确 |
+| **M6：Edge Function 与采集器快速回填** | `supabase/functions/watch-pool/index.ts`（口令鉴权 + 行业/ETF CRUD + 国家队批量导入 + 实时代码查询）；`collector/` 增量同步 `sync_watch_pool()` 与 `run_backfill_codes`；`.github/workflows/collect.yml` | 口令校验通过/拦截正常；批量导入秒级重算；录入库外新 ETF 能自动触发 Actions 并在 30 秒内完成 `etf_daily_series` 回填 |
+| **M7：iOS 双模式切换与晴空蓝主题** | `MeowTheme` 双色系改造（鼠尾草绿 + 晴空蓝浅/暗双版）；`WatchPoolStore` + 本地缓存；雷达首页右上角原生液态玻璃切换按钮；走势/详情页双模式适配 | 切换至「ETF 关注」整套 UI 平滑变为晴空小清新蓝，Hero 隐藏机构条、走势隐藏报告期持仓、原有「国家队」数据 100% 不受影响 |
+| **M8：设置页行业/ETF 维护界面与联调** | `AdminTokenStore`（Keychain）；`WatchIndustryManageView`（单笔 + 国家队批量导入 + 拖拽排序 + 迁移删除）；`WatchETFManageView`（6 位代码实时校验录入 + 行业调整 + 同步状态指示）；真机与模拟器全链路验证 | Xcode 26.3 编译零警告/零错误；在模拟器完成「解锁口令 → 批量导入行业 → 单笔新增 ETF → 切回蓝系雷达/热力图/走势查看」全流程验收 |

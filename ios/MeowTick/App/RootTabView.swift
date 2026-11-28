@@ -2,10 +2,12 @@ import SwiftUI
 
 struct RootTabView: View {
     @Environment(DeepLinkRouter.self) private var router
+    @Environment(AppPreferences.self) private var prefs
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         @Bindable var bindableRouter = router
+        let themeStyle = prefs.themeStyle
 
         TabView(selection: $bindableRouter.selectedTab) {
             Tab("雷达", systemImage: "scope", value: AppTab.radar) {
@@ -41,8 +43,9 @@ struct RootTabView: View {
                 }
             }
         }
-        .tint(MeowTheme.sage(scheme))
-        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .tint(MeowTheme.accent(scheme, style: themeStyle))
+        .environment(\.radarThemeStyle, themeStyle)
+        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
     }
 
     @ViewBuilder
@@ -56,6 +59,10 @@ struct RootTabView: View {
             ETFDetailView(code: code)
         case .collectorLogs:
             CollectorLogsView()
+        case .watchIndustriesManage:
+            WatchIndustryManageView()
+        case .watchETFsManage:
+            WatchETFManageView()
         }
     }
 }

@@ -10,9 +10,11 @@ private enum ETFChartMetric: String, CaseIterable, Identifiable {
 
 struct ETFDetailView: View {
     @Environment(RadarStore.self) private var store
+    @Environment(WatchPoolStore.self) private var watchStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(\.modelContext) private var modelContext
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
 
     @Query private var watchlist: [WatchlistItem]
 
@@ -25,8 +27,15 @@ struct ETFDetailView: View {
     @State private var selectedIndex: Int?
     @State private var starToggleCount = 0
 
+    private var isWatchMode: Bool {
+        prefs.workspaceMode == .watchPool
+    }
+
     private var etf: ETFBrief? {
-        store.etf(code: code)
+        if isWatchMode {
+            return watchStore.etf(code: code) ?? store.etf(code: code)
+        }
+        return store.etf(code: code) ?? watchStore.etf(code: code)
     }
 
     private var isStarred: Bool {
@@ -38,13 +47,15 @@ struct ETFDetailView: View {
             VStack(alignment: .leading, spacing: 14) {
                 matrixCard
                 chartCard
-                holdersSection
+                if !holders.isEmpty {
+                    holdersSection
+                }
             }
             .padding(.horizontal, 18)
             .padding(.top, 10)
             .padding(.bottom, 36)
         }
-        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .navigationTitle(etf?.name ?? code)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -53,10 +64,10 @@ struct ETFDetailView: View {
                 VStack(spacing: 1) {
                     Text(etf?.name ?? code)
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(MeowTheme.ink1(scheme))
+                        .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                     Text("\(code) · \(etf?.industry ?? "")")
                         .meowNumeric(11, weight: .medium)
-                        .foregroundStyle(MeowTheme.ink2(scheme))
+                        .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -65,14 +76,18 @@ struct ETFDetailView: View {
                 } label: {
                     Image(systemName: isStarred ? "star.fill" : "star")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(isStarred ? MeowTheme.malt(scheme) : MeowTheme.ink2(scheme))
+                        .foregroundStyle(isStarred ? MeowTheme.malt(scheme) : MeowTheme.ink2(scheme, style: themeStyle))
                 }
                 .sensoryFeedback(.impact(flexibility: .soft), trigger: starToggleCount)
             }
         }
         .task(id: range) {
             selectedIndex = nil
-            seriesPoints = await store.loadETFDailySeries(code: code, range: range)
+            if isWatchMode && watchStore.etf(code: code) != nil {
+                seriesPoints = await watchStore.loadETFDailySeries(code: code, range: range)
+            } else {
+                seriesPoints = await store.loadETFDailySeries(code: code, range: range)
+            }
         }
         .task {
             holders = await store.loadETFHolders(code: code)
@@ -86,6 +101,10 @@ struct ETFDetailView: View {
             redUpGreenDown: prefs.redUpGreenDown,
             scheme: scheme
         )
+        let fourthKey = (isWatchMode && watchStore.etf(code: code) != nil) ? "基金总规模" : "国家队占比"
+        let fourthVal = (isWatchMode && watchStore.etf(code: code) != nil)
+            ? CNFormatter.formatYuan(etf?.ntValue)
+            : CNFormatter.formatPercent(etf?.ntRatio)
 
         return ZStack {
             VStack(spacing: 0) {
@@ -93,24 +112,24 @@ struct ETFDetailView: View {
                     matrixCell(
                         key: "最新收盘价",
                         val: CNFormatter.formatPrice(etf?.close),
-                        color: MeowTheme.ink1(scheme)
+                        color: MeowTheme.ink1(scheme, style: themeStyle)
                     )
                     matrixCell(
                         key: "最新总份额",
                         val: CNFormatter.formatShares(etf?.totalShare),
-                        color: MeowTheme.ink1(scheme)
+                        color: MeowTheme.ink1(scheme, style: themeStyle)
                     )
                 }
                 HStack(spacing: 0) {
                     matrixCell(
                         key: "今日份额变动",
                         val: etf?.deltaShare1d.map { CNFormatter.formatShares($0, signed: true) } ?? "--",
-                        color: etf?.deltaShare1d != nil ? deltaColor : MeowTheme.ink2(scheme)
+                        color: etf?.deltaShare1d != nil ? deltaColor : MeowTheme.ink2(scheme, style: themeStyle)
                     )
                     matrixCell(
-                        key: "国家队占比",
-                        val: CNFormatter.formatPercent(etf?.ntRatio),
-                        color: MeowTheme.sage(scheme)
+                        key: fourthKey,
+                        val: fourthVal,
+                        color: MeowTheme.accent(scheme, style: themeStyle)
                     )
                 }
             }
@@ -157,13 +176,13 @@ struct ETFDetailView: View {
         }
         let activeIdx = selectedIndex.map { min(max($0, 0), max(0, points.count - 1)) }
         let activePoint = activeIdx.flatMap { $0 < points.count ? points[$0] : nil }
-        let lineColor = MeowTheme.sage(scheme)
+        let lineColor = MeowTheme.accent(scheme, style: themeStyle)
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(metric == .share ? "ETF 份额走势" : "ETF 收盘价走势")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(MeowTheme.ink2(scheme))
+                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
 
                 Spacer()
 
@@ -175,12 +194,12 @@ struct ETFDetailView: View {
                         } label: {
                             Text(m.rawValue)
                                 .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                                .foregroundStyle(active ? MeowTheme.sage(scheme) : MeowTheme.ink2(scheme))
+                                .foregroundStyle(active ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink2(scheme, style: themeStyle))
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4.5)
                                 .background(
                                     RoundedRectangle(cornerRadius: 8)
-                                        .fill(active ? MeowTheme.sageBg(scheme) : Color.clear)
+                                        .fill(active ? MeowTheme.accentBg(scheme, style: themeStyle) : Color.clear)
                                 )
                         }
                     }

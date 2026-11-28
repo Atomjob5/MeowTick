@@ -3,8 +3,10 @@ import Charts
 
 struct IndustryDetailView: View {
     @Environment(RadarStore.self) private var store
+    @Environment(WatchPoolStore.self) private var watchStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
 
     let industryName: String
 
@@ -13,12 +15,25 @@ struct IndustryDetailView: View {
     @State private var selectedIndex: Int?
     @State private var isLoading = false
 
+    private var isWatchMode: Bool {
+        prefs.workspaceMode == .watchPool
+    }
+
     private var industryItem: IndustryItem? {
-        store.industryItem(named: industryName)
+        if isWatchMode {
+            return watchStore.industryItem(named: industryName) ?? store.industryItem(named: industryName)
+        }
+        return store.industryItem(named: industryName)
     }
 
     private var members: [ETFBrief] {
-        store.etfs(inIndustry: industryName)
+        if isWatchMode {
+            let watchETFs = watchStore.etfs(inIndustry: industryName)
+            if !watchETFs.isEmpty || watchStore.industryItem(named: industryName) != nil {
+                return watchETFs
+            }
+        }
+        return store.etfs(inIndustry: industryName)
     }
 
     var body: some View {
@@ -26,7 +41,7 @@ struct IndustryDetailView: View {
             VStack(alignment: .leading, spacing: 14) {
                 trendChartCard
                 membersSection
-                if let item = industryItem, !item.groupsJson.isEmpty {
+                if !isWatchMode, let item = industryItem, !item.groupsJson.isEmpty {
                     institutionBreakdownCard(item)
                 }
             }
@@ -34,7 +49,7 @@ struct IndustryDetailView: View {
             .padding(.top, 10)
             .padding(.bottom, 36)
         }
-        .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .navigationTitle(industryName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -42,13 +57,17 @@ struct IndustryDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Text("\(members.count) 只 ETF")
                     .meowNumeric(12.5, weight: .medium)
-                    .foregroundStyle(MeowTheme.ink2(scheme))
+                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
             }
         }
-        .task(id: range) {
+        .task(id: "\(prefs.workspaceMode.rawValue)-\(range.rawValue)") {
             isLoading = true
             selectedIndex = nil
-            trendPoints = await store.loadIndustryDailyTrends(industry: industryName, range: range)
+            if isWatchMode {
+                trendPoints = await watchStore.loadIndustryDailyTrends(industry: industryName, range: range)
+            } else {
+                trendPoints = await store.loadIndustryDailyTrends(industry: industryName, range: range)
+            }
             isLoading = false
         }
     }
@@ -193,13 +212,13 @@ struct IndustryDetailView: View {
     private var membersSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("成分标的与机构持仓")
+                Text(isWatchMode ? "成分标的" : "成分标的与机构持仓")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(MeowTheme.ink1(scheme))
+                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                 Spacer()
-                Text("按持仓市值排序")
+                Text(isWatchMode ? "按基金规模排序" : "按持仓市值排序")
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(MeowTheme.ink2(scheme))
+                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
             }
 
             ForEach(members) { etf in
@@ -215,14 +234,20 @@ struct IndustryDetailView: View {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Text(etf.name)
                                     .font(.system(size: 15.5, weight: .semibold))
-                                    .foregroundStyle(MeowTheme.ink1(scheme))
+                                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                                 Text(etf.code)
                                     .meowNumeric(11.5, weight: .medium)
-                                    .foregroundStyle(MeowTheme.ink3(scheme))
+                                    .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
                             }
-                            Text("收盘 \(CNFormatter.formatPrice(etf.close)) · 国家队占比 \(CNFormatter.formatPercent(etf.ntRatio))")
-                                .meowNumeric(11, weight: .medium)
-                                .foregroundStyle(MeowTheme.ink2(scheme))
+                            if isWatchMode {
+                                Text("收盘 \(CNFormatter.formatPrice(etf.close)) · 规模 \(CNFormatter.formatYuan(etf.ntValue))")
+                                    .meowNumeric(11, weight: .medium)
+                                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                            } else {
+                                Text("收盘 \(CNFormatter.formatPrice(etf.close)) · 国家队占比 \(CNFormatter.formatPercent(etf.ntRatio))")
+                                    .meowNumeric(11, weight: .medium)
+                                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                            }
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 4) {

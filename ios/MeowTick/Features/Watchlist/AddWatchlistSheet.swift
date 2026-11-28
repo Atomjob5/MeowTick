@@ -3,17 +3,31 @@ import SwiftData
 
 struct AddWatchlistSheet: View {
     @Environment(RadarStore.self) private var store
+    @Environment(WatchPoolStore.self) private var watchStore
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
 
     @Query private var existing: [WatchlistItem]
     @State private var searchText = ""
 
+    private var allPoolETFs: [ETFBrief] {
+        var seen = Set<String>()
+        var out: [ETFBrief] = []
+        for e in store.snapshot.etfBriefs {
+            if seen.insert(e.code).inserted { out.append(e) }
+        }
+        for w in watchStore.snapshot.etfs {
+            if seen.insert(w.code).inserted { out.append(w.asETFBrief()) }
+        }
+        return out
+    }
+
     private var filteredETFs: [ETFBrief] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return store.snapshot.etfBriefs }
-        return store.snapshot.etfBriefs.filter {
+        guard !q.isEmpty else { return allPoolETFs }
+        return allPoolETFs.filter {
             $0.code.localizedCaseInsensitiveContains(q)
                 || $0.name.localizedCaseInsensitiveContains(q)
                 || $0.industry.localizedCaseInsensitiveContains(q)
@@ -47,15 +61,15 @@ struct AddWatchlistSheet: View {
                         } label: {
                             Image(systemName: isAdded ? "checkmark.circle.fill" : "plus.circle")
                                 .font(.system(size: 20))
-                                .foregroundStyle(isAdded ? MeowTheme.sage(scheme) : MeowTheme.ink3(scheme))
+                                .foregroundStyle(isAdded ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink3(scheme, style: themeStyle))
                         }
                         .buttonStyle(.plain)
                     }
-                    .listRowBackground(MeowTheme.bgSurface(scheme))
+                    .listRowBackground(MeowTheme.bgSurface(scheme, style: themeStyle))
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(MeowTheme.bgCanvas(scheme).ignoresSafeArea())
+            .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
             .searchable(text: $searchText, prompt: "搜索代码、名称或行业")
             .navigationTitle("添加自选 ETF")
             .navigationBarTitleDisplayMode(.inline)
@@ -65,7 +79,7 @@ struct AddWatchlistSheet: View {
                         dismiss()
                     }
                     .fontWeight(.semibold)
-                    .foregroundStyle(MeowTheme.sage(scheme))
+                    .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                 }
             }
         }

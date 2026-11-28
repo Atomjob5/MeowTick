@@ -3,8 +3,10 @@ import SwiftUI
 struct AnomalyStoryRail: View {
     @Environment(AppPreferences.self) private var prefs
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
 
     let industries: [IndustryItem]
+    var isWatchPool: Bool = false
     let onSelectIndustry: (String) -> Void
 
     var body: some View {
@@ -12,11 +14,11 @@ struct AnomalyStoryRail: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("今日资金异动")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(MeowTheme.ink1(scheme))
+                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                 Spacer()
                 Text("\(industries.count) 个行业")
                     .meowNumeric(11.5, weight: .medium)
-                    .foregroundStyle(MeowTheme.ink2(scheme))
+                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -48,6 +50,9 @@ struct AnomalyStoryRail: View {
             scheme: scheme
         )
         let headlineText: String = {
+            if isWatchPool, let flow = item.estNetFlow1d {
+                return CNFormatter.formatYuan(flow, signed: true)
+            }
             if let d1 = item.deltaShare1d {
                 return CNFormatter.formatShares(d1, signed: true)
             }
@@ -64,7 +69,7 @@ struct AnomalyStoryRail: View {
                     .frame(width: 6, height: 6)
                 Text("\(item.industry) · \(item.numEtfs)只")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(MeowTheme.ink1(scheme))
+                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 TagPill(item.newEntries > 0 && item.deltaShare1d == nil ? "新进" : "异动",
@@ -76,9 +81,9 @@ struct AnomalyStoryRail: View {
                 .foregroundStyle(deltaColor)
                 .lineLimit(1)
 
-            Text("占比 \(CNFormatter.formatPercent(item.ntRatio, decimals: 1)) · \(CNFormatter.formatYuan(item.ntValue))")
+            Text("\(isWatchPool ? "规模占比" : "占比") \(CNFormatter.formatPercent(item.ntRatio, decimals: 1)) · \(CNFormatter.formatYuan(item.ntValue))")
                 .meowNumeric(11, weight: .medium)
-                .foregroundStyle(MeowTheme.ink2(scheme))
+                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                 .lineLimit(1)
 
             SmoothSparklineView(
