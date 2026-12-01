@@ -7,6 +7,7 @@ Supabase PostgREST 同步客户端（纯 requests，零第三方 SDK）。
 import time
 import logging
 import threading
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
@@ -350,3 +351,152 @@ class SupabaseStore:
         )
         log.info("Supabase 写入 collector_runs: %d 行", len(run_rows))
         return len(run_rows)
+
+    # ------------------------------------------------------------------
+    # 任务队列 RPC 与状态管理（collector_runs 任务表）
+    # ------------------------------------------------------------------
+    def enqueue_task(
+        self,
+        task_type,
+        payload=None,
+        trigger_source="schedule",
+        priority=None,
+        dedupe_key=None,
+        max_attempts=None,
+        scheduled_for=None,
+    ):
+        eff_priority = C.TASK_PRIORITIES.get(task_type, 50) if priority is None else int(priority)
+        eff_attempts = C.DEFAULT_MAX_ATTEMPTS if max_attempts is None else int(max_attempts)
+        rpc_payload = {
+            "p_task_type": task_type,
+            "p_payload": payload if payload is not None else {},
+            "p_trigger_source": trigger_source or "schedule",
+            "p_priority": eff_priority,
+            "p_dedupe_key": dedupe_key,
+            "p_max_attempts": eff_attempts,
+        }
+        if scheduled_for is not None:
+            rpc_payload["p_scheduled_for"] = scheduled_for
+        if self.dry_run:
+            log.info(
+                "[dry-run] enqueue_task: type=%s priority=%s dedupe=%s payload=%s",
+                task_type, eff_priority, dedupe_key, rpc_payload["p_payload"],
+            )
+            return {
+                "id": 0,
+                "task_type": task_type,
+                "mode": task_type,
+                "status": "pending",
+                "priority": eff_priority,
+                "payload_json": rpc_payload["p_payload"],
+                "trigger_source": rpc_payload["p_trigger_source"],
+                "dedupe_key": dedupe_key,
+                "attempt_count": 0,
+                "max_attempts": eff_attempts,
+            }
+        return self.call_rpc("enqueue_collector_task", rpc_payload)
+
+    def list_pending_tasks(self, task_types=None, limit=20, include_delayed=True):
+        if self.dry_run:
+            return []
+        params = {
+            "select": (
+                "id,task_type,status,priority,payload_json,trigger_source,"
+                "dedupe_key,attempt_count,max_attempts,created_at,scheduled_for,warnings_json"
+            ),
+            "status": "eq.pending",
+            "order": "priority.asc,scheduled_for.asc,id.asc",
+        }
+        if task_types:
+            params["task_type"] = f"in.({','.join(task_types)})"
+        if not include_delayed:
+            params["scheduled_for"] = f"lte.{datetime.now(timezone.utc).isoformat()}"
+        return self._select_all("collector_runs", params, page_size=limit, single_page=True)
+
+    def claim_next_task(self, worker_id, task_types=None, stale_minutes=None):
+        if self.dry_run:
+            log.info("[dry-run] claim_next_task: worker=%s", worker_id)
+            return None
+        rpc_payload = {
+            "p_worker_id": worker_id,
+            "p_task_types": list(task_types) if task_types else None,
+            "p_stale_minutes": C.STALE_TASK_MINUTES if stale_minutes is None else int(stale_minutes),
+        }
+        res = self.call_rpc("claim_next_collector_task", rpc_payload)
+        if isinstance(res, list):
+            return res[0] if res else None
+        if isinstance(res, dict) and res.get("id"):
+            return res
+        return None
+
+    def complete_task(
+        self,
+        task_id,
+        status,
+        trade_date=None,
+        is_new_trading_day=False,
+        num_nt_etfs=None,
+        num_industries=None,
+        report_rescan=False,
+        duration_sec=None,
+        warnings=None,
+        errors=None,
+        stats=None,
+        retry_delay_sec=None,
+    ):
+        if self.dry_run:
+            log.info("[dry-run] complete_task id=%s status=%s", task_id, status)
+            return None
+        rpc_payload = {
+            "p_task_id": int(task_id),
+            "p_status": status,
+            "p_trade_date": trade_date,
+            "p_is_new_trading_day": bool(is_new_trading_day),
+            "p_num_nt_etfs": num_nt_etfs,
+            "p_num_industries": num_industries,
+            "p_report_rescan": bool(report_rescan),
+            "p_duration_sec": duration_sec,
+            "p_warnings": list(warnings or []),
+            "p_errors": list(errors or []),
+            "p_stats": dict(stats or {}),
+            "p_retry_delay_sec": retry_delay_sec,
+        }
+        res = self.call_rpc("complete_collector_task", rpc_payload)
+        if isinstance(res, list):
+            return res[0] if res else None
+        if isinstance(res, dict) and res.get("id"):
+            return res
+        return None
+
+    def heartbeat_task(self, task_id, worker_id=None, stats=None):
+        if self.dry_run or not task_id:
+            return
+        self.call_rpc(
+            "heartbeat_collector_task",
+            {"p_task_id": int(task_id), "p_worker_id": worker_id, "p_stats": stats},
+        )
+
+    def has_succeeded_task_today(self, task_type, today_prefix, require_new_trading_day=False):
+        if self.dry_run:
+            return False
+        params = {
+            "select": "id,run_at_cn,task_type,status,is_new_trading_day",
+            "task_type": f"eq.{task_type}",
+            "run_at_cn": f"like.{today_prefix}*",
+            "status": "eq.ok",
+        }
+        if require_new_trading_day:
+            params["is_new_trading_day"] = "is.true"
+        rows = self._select_all("collector_runs", params, page_size=1, single_page=True)
+        return len(rows) > 0
+
+    def update_watch_etf_sync_error(self, code, sync_status, sync_error=None):
+        if self.dry_run or not code:
+            return
+        self._request_with_retry(
+            "PATCH",
+            self._rest_url("watch_etfs"),
+            params={"code": f"eq.{code}"},
+            headers=self._headers(prefer="return=minimal"),
+            json={"sync_status": sync_status, "sync_error": sync_error},
+        )

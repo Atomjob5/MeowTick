@@ -40,17 +40,53 @@ def is_nt_holder(name: str) -> bool:
 # ------------------------------------------------------------------
 # 采集参数
 # ------------------------------------------------------------------
+CONNECT_TIMEOUT = 8
+READ_TIMEOUT = 15
 REQUEST_TIMEOUT = 20
 SCAN_WORKERS = 12
 SCAN_DELAY = 0.15
 PRICE_WORKERS = 6
-SHARE_BACKFILL_WORKERS = 8
+SHARE_BACKFILL_WORKERS = 4
 HOLDER_HISTORY_MAX_PERIODS = 0
 MAX_RETRIES = 3
 PRICE_FALLBACK_SINA = True
 RUN_BUDGET_SEC = int(os.environ.get("RUN_BUDGET_SEC", 18 * 60))
 DEFAULT_START_DATE = "2016-01-01"
 MIN_DAILY_POINTS = 5
+
+# ------------------------------------------------------------------
+# 任务队列配置
+# ------------------------------------------------------------------
+TASK_TYPES = (
+    "daily_sync",
+    "holder_sync",
+    "etf_sync",
+    "watch_pool_sync",
+    "full_init",
+    "deep_history_sync",
+)
+
+TASK_TYPE_ALIASES = {
+    "daily": "daily_sync",
+    "backfill_codes": "etf_sync",
+    "init": "full_init",
+    "deep": "deep_history_sync",
+    "holders": "holder_sync",
+    "watch": "watch_pool_sync",
+}
+
+TASK_PRIORITIES = {
+    "etf_sync": 10,
+    "daily_sync": 50,
+    "watch_pool_sync": 60,
+    "holder_sync": 70,
+    "full_init": 80,
+    "deep_history_sync": 90,
+}
+
+DEFAULT_MAX_ATTEMPTS = 3
+RETRY_DELAY_SEC = 600
+STALE_TASK_MINUTES = 35
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

@@ -23,6 +23,7 @@ from supabase_sync import SupabaseStore
 
 CN_TZ = timezone(timedelta(hours=8))
 SKIP = "skip"
+RETRY = "retry"
 
 log = logging.getLogger("collect")
 
@@ -57,13 +58,27 @@ def now_cn():
 # 运行报告 & 时间预算
 # ------------------------------------------------------------------
 RUN = None
+RUN_TASK_ID = None
+RUN_RESULT = None
+_STATS_PREFIX = ""
 _DEADLINE = None
 _TRUNCATED = set()
 
 
-def run_start(mode):
-    global RUN
+def _stat_key(key):
+    return f"{_STATS_PREFIX}{key}" if _STATS_PREFIX else key
+
+
+def run_start(mode, task_id=None):
+    global RUN, RUN_TASK_ID, RUN_RESULT, _STATS_PREFIX
     RUN = {"mode": mode, "t0": time.time(), "warnings": [], "errors": [], "stats": {}}
+    RUN_TASK_ID = task_id
+    RUN_RESULT = None
+    _STATS_PREFIX = ""
+
+
+def get_run_result():
+    return RUN_RESULT
 
 
 def run_warn(msg):
@@ -122,25 +137,59 @@ def drain_futures(futs, stage):
         run_warn(f"超出运行时间预算：{stage} 只完成 {done}/{total}，剩余 {len(pending)} 项本次跳过")
 
 
-def _record_run(store, trade_date, num_nt_etfs=None, num_industries=None, rescan=False, old_meta=None):
-    warnings = RUN["warnings"] if RUN else []
-    errors = RUN["errors"] if RUN else []
-    level = "error" if errors else ("warning" if warnings else "ok")
+def _record_run(
+    store,
+    trade_date,
+    num_nt_etfs=None,
+    num_industries=None,
+    rescan=False,
+    old_meta=None,
+    override_status=None,
+):
+    global RUN_RESULT
+    warnings = list(RUN["warnings"]) if RUN else []
+    errors = list(RUN["errors"]) if RUN else []
+    level = override_status or ("error" if errors else ("warning" if warnings else "ok"))
     old_td = (old_meta or {}).get("trade_date")
-    row = {
-        "run_at": datetime.now(CN_TZ).isoformat(),
-        "run_at_cn": now_cn(),
-        "mode": RUN["mode"] if RUN else "?",
+    is_new_td = bool(trade_date and old_td and str(trade_date) != str(old_td))
+    duration_sec = round(time.time() - RUN["t0"], 1) if RUN else None
+    stats = dict(RUN["stats"]) if RUN else {}
+
+    RUN_RESULT = {
         "status": level,
         "trade_date": trade_date,
-        "is_new_trading_day": bool(trade_date and old_td and str(trade_date) != str(old_td)),
+        "is_new_trading_day": is_new_td,
         "num_nt_etfs": num_nt_etfs,
         "num_industries": num_industries,
         "report_rescan": bool(rescan),
-        "duration_sec": round(time.time() - RUN["t0"], 1) if RUN else None,
+        "duration_sec": duration_sec,
+        "warnings": warnings,
+        "errors": errors,
+        "stats": stats,
+    }
+    if RUN_TASK_ID is not None:
+        return level
+
+    raw_mode = RUN["mode"] if RUN else "daily_sync"
+    mapped_type = C.TASK_TYPE_ALIASES.get(raw_mode, raw_mode)
+    if mapped_type not in C.TASK_TYPES:
+        mapped_type = "daily_sync"
+    row = {
+        "run_at": datetime.now(CN_TZ).isoformat(),
+        "run_at_cn": now_cn(),
+        "mode": raw_mode,
+        "task_type": mapped_type,
+        "trigger_source": "cli",
+        "status": level,
+        "trade_date": trade_date,
+        "is_new_trading_day": is_new_td,
+        "num_nt_etfs": num_nt_etfs,
+        "num_industries": num_industries,
+        "report_rescan": bool(rescan),
+        "duration_sec": duration_sec,
         "warnings_json": warnings,
         "errors_json": errors,
-        "stats_json": RUN["stats"] if RUN else {},
+        "stats_json": stats,
     }
     try:
         store.insert_collector_run(row)
@@ -203,15 +252,8 @@ def build_etf_master():
 # ==================================================================
 def scan_candidate(code):
     time.sleep(random.uniform(0, C.SCAN_DELAY))
-    try:
-        r = requests.get(
-            S.SINA_HOLDER_PAGE.format(code=code),
-            headers=S._SINA_HEADERS,
-            timeout=C.REQUEST_TIMEOUT,
-        )
-        r.encoding = "gbk"
-        text = r.text
-    except Exception:  # noqa
+    text = S.fetch_holder_page(code)
+    if not text:
         return code, [], False
     dates = S._RE_OPTION.findall(text)
     hit = any(kw in text for kw in C.NT_KEYWORDS)
@@ -366,10 +408,10 @@ def collect_prices(etfs, beg="0", cap_date=None):
         rec["nt_value"] = (rec["nt_amount"] * close) if close else None
 
     if RUN is not None:
-        RUN["stats"]["price_ok"] = len(etfs) - len(missing)
-        RUN["stats"]["price_total"] = len(etfs)
+        RUN["stats"][_stat_key("price_ok")] = len(etfs) - len(missing)
+        RUN["stats"][_stat_key("price_total")] = len(etfs)
         if src_count["sina"]:
-            RUN["stats"]["price_from_sina"] = src_count["sina"]
+            RUN["stats"][_stat_key("price_from_sina")] = src_count["sina"]
 
     if missing and len(missing) == len(etfs):
         run_warn(f"收盘价东财与新浪双源均不可用：{len(missing)} 只 ETF 全部未取到")
@@ -383,7 +425,7 @@ def collect_prices(etfs, beg="0", cap_date=None):
 # ==================================================================
 # 5. 份额历史回补
 # ==================================================================
-def backfill_share_history(etfs, trade_date, start_date, existing_by_code=None):
+def backfill_share_history(etfs, trade_date, start_date, existing_by_code=None, prefetched_sse=None):
     sh_codes = {r["code"] for r in etfs if r["exchange"] == "sh"}
     hist = {r["code"]: [] for r in etfs}
     by_code = existing_by_code if existing_by_code is not None else {}
@@ -404,13 +446,16 @@ def backfill_share_history(etfs, trade_date, start_date, existing_by_code=None):
             if all_dates and lo <= ds <= hi:
                 if ds in all_dates and any(ds not in by_code.get(c, empty) for c in sh_codes):
                     todo.append(ds)
-            else:
+            elif d.weekday() < 5 or ds in all_dates:
                 todo.append(ds)
             d -= timedelta(days=1)
         log.info("回补上交所份额：%d 只 ETF，%s→%s，需补 %d 天...", len(sh_codes), start_date, trade_date, len(todo))
 
         def fetch_day(ds):
-            data = S.fetch_sse_shares(ds)
+            if prefetched_sse and ds in prefetched_sse:
+                data = prefetched_sse[ds]
+            else:
+                data = S.fetch_sse_shares(ds)
             if not data:
                 return None
             return ds, {c: data[c]["share"] for c in sh_codes if c in data}
@@ -457,7 +502,7 @@ def backfill_share_history(etfs, trade_date, start_date, existing_by_code=None):
         hist[c].sort(key=lambda x: x[0])
     log.info("份额回补完成，上交所新增 %d 个交易日", got)
     if RUN is not None:
-        RUN["stats"]["share_days_added"] = got
+        RUN["stats"][_stat_key("share_days_added")] = got
     return hist
 
 
@@ -784,28 +829,42 @@ def _trends_upsert_rows(industry_ts, only_since_date=None):
     return rows
 
 
-def run_init(start_date=None, no_holder_history=False, dry_run=False):
+def _run_full_rescan_core(
+    store,
+    mode_name="full_init",
+    task_id=None,
+    start_date=None,
+    no_holder_history=False,
+    incomplete_status=SKIP,
+):
     t0 = time.time()
-    run_start("init")
-    store = SupabaseStore(dry_run=dry_run)
+    run_start(mode_name, task_id=task_id)
+    S.reset_source_breakers()
     old_meta = store.get_meta()
-    start_date = start_date or C.DEFAULT_START_DATE
+    start_date = _clamp_start_date(start_date) if start_date else C.DEFAULT_START_DATE
     beg = start_date.replace("-", "")
-    log.info("===== 初始化/全量采集开始 %s（起始 %s）=====", now_cn(), start_date)
+    log.info("===== 全量/持有人重扫开始 [%s] %s（起始 %s）=====", mode_name, now_cn(), start_date)
 
     trade_date, master = build_etf_master()
     if not master or not trade_date:
-        run_warn(f"交易所接口本次整体不可达（trade_date={trade_date}）→ 跳过本次")
+        sse_err = S.get_last_sse_error()
+        if sse_err and RUN is not None:
+            RUN["stats"]["sse_error"] = sse_err
+        run_warn(f"交易所接口本次整体不可达（trade_date={trade_date}）→ 跳过/重试")
         _record_run(store, trade_date, old_meta=old_meta)
-        return SKIP
+        return incomplete_status
 
     candidates = find_candidates(list(master.keys()))
     etfs = collect_nt_etfs(candidates, master)
     if was_truncated("国家队候选扫描", "候选持有人明细"):
-        run_warn("全市场重扫未跑完 → 跳过本次（不写盘，避免 universe 不完整）")
+        run_warn("全市场重扫未跑完 → 跳过写盘（避免 universe 不完整）")
         _record_run(store, trade_date, old_meta=old_meta)
-        return SKIP
+        return incomplete_status
     if not etfs:
+        if incomplete_status == RETRY:
+            run_warn("未扫描到国家队 ETF（疑似新浪持有人接口波动），保留旧快照并重试")
+            _record_run(store, trade_date, old_meta=old_meta)
+            return RETRY
         run_err("未发现国家队 ETF，终止（不写盘）")
         _record_run(store, trade_date, old_meta=old_meta)
         return False
@@ -814,9 +873,14 @@ def run_init(start_date=None, no_holder_history=False, dry_run=False):
     existing_by_code = store.get_existing_share_dates_by_code()
     old_prices, old_shares = store.get_series_for_codes(codes)
     new_prices = collect_prices(etfs, beg=beg, cap_date=trade_date)
-    new_shares = backfill_share_history(etfs, trade_date, start_date, existing_by_code=existing_by_code)
+    new_shares = backfill_share_history(
+        etfs, trade_date, start_date,
+        existing_by_code=existing_by_code,
+    )
 
-    price_series, share_hist = _merge_series_dicts(etfs, old_prices, old_shares, new_prices, new_shares, trade_date)
+    price_series, share_hist = _merge_series_dicts(
+        etfs, old_prices, old_shares, new_prices, new_shares, trade_date
+    )
 
     skip_holders = no_holder_history or budget_out("历史报告期持有人")
     holder_rows = [] if skip_holders else collect_holder_period_rows(etfs)
@@ -847,13 +911,16 @@ def run_init(start_date=None, no_holder_history=False, dry_run=False):
         store, trade_date, num_nt_etfs=len(etfs),
         num_industries=len(industries), rescan=True, old_meta=old_meta,
     )
-    log.info("===== 初始化完成，用时 %.1fs，国家队 ETF %d 只、行业 %d 个 =====", time.time() - t0, len(etfs), len(industries))
+    log.info(
+        "===== [%s] 完成，用时 %.1fs，国家队 ETF %d 只、行业 %d 个 =====",
+        mode_name, time.time() - t0, len(etfs), len(industries),
+    )
     return True
 
 
-def newer_report_available(etf_codes, known_report_date):
+def _check_newer_report(etf_codes, known_report_date):
     if not known_report_date:
-        return True
+        return True, 1
     sample = etf_codes[:20]
     log.info("检测半年报/年报是否发布：抽查 %d 只 ETF...", len(sample))
     latest_dates = []
@@ -863,119 +930,18 @@ def newer_report_available(etf_codes, known_report_date):
                 latest_dates.append(dates[0])
     if not latest_dates:
         log.warning("未取到报告期，保守起见不触发全量")
-        return False
+        return False, 0
     mode_date = Counter(latest_dates).most_common(1)[0][0]
     if mode_date > str(known_report_date):
         log.info("发现新报告期 %s（原 %s）→ 触发全量重扫", mode_date, known_report_date)
-        return True
+        return True, len(latest_dates)
     log.info("最新报告期众数仍为 %s，无需重扫持有人", known_report_date)
-    return False
+    return False, len(latest_dates)
 
 
-def run_daily(no_report_check=False, dry_run=False):
-    t0 = time.time()
-    run_start("daily")
-    store = SupabaseStore(dry_run=dry_run)
-    old_meta = store.get_meta()
-    old_etfs = store.get_etfs()
-    if not old_meta or not old_etfs:
-        log.warning("Supabase 无既有数据 → 回退初始化")
-        return run_init(dry_run=dry_run)
-
-    old_codes = [r["code"] for r in old_etfs]
-    if not no_report_check and newer_report_available(old_codes, old_meta.get("report_date")):
-        log.info("检测到新报告期 → 升级为初始化")
-        return run_init(dry_run=dry_run)
-
-    trade_date, master = build_etf_master()
-    if not master or not trade_date:
-        run_warn(f"交易所接口本次整体不可达（trade_date={trade_date}）→ 跳过本次")
-        _record_run(store, trade_date, old_meta=old_meta)
-        return SKIP
-
-    if str(old_meta.get("trade_date")) == str(trade_date):
-        log.info("行情日 %s 已是最新、无新增 → 短路并写入保活心跳", trade_date)
-        try:
-            sync_watch_pool(store, trade_date, master, only_pending=True)
-        except Exception as exc:  # noqa
-            log.warning("关注池待回填检查失败：%s", exc)
-        RUN["stats"]["no_new_trading_day"] = True
-        RUN["stats"]["already_latest"] = True
-        _record_run(
-            store, trade_date,
-            num_nt_etfs=old_meta.get("num_nt_etfs"),
-            num_industries=old_meta.get("num_industries"),
-            rescan=False, old_meta=old_meta,
-        )
-        return True
-
-    # 从既有 Supabase etfs 行还原内存结构
-    etfs = []
-    for row in old_etfs:
-        code = row["code"]
-        sh = master[code]["share"] if code in master else row.get("total_share", 0.0)
-        etfs.append({
-            "code": code,
-            "name": row["name"],
-            "exchange": row["exchange"],
-            "industry": row["industry"],
-            "index_name": row.get("index_name", ""),
-            "total_share": sh,
-            "report_share": row.get("report_share", 0.0),
-            "close": row.get("close"),
-            "nt_amount": row.get("nt_amount", 0.0),
-            "nt_amount_prev": row.get("nt_amount_prev", 0.0),
-            "nt_ratio": row.get("nt_ratio", 0.0),
-            "nt_ratio_prev": row.get("nt_ratio_prev", 0.0),
-            "nt_value": row.get("nt_value"),
-            "is_new": bool(row.get("is_new", False)),
-            "report_date": row.get("report_date"),
-            "prev_report_date": row.get("prev_report_date"),
-            "nt_holders": row.get("nt_holders_json") or [],
-            "all_holders": row.get("all_holders_json") or [],
-        })
-
-    td_obj = datetime.strptime(trade_date, "%Y-%m-%d").date()
-    beg = (td_obj - timedelta(days=60)).strftime("%Y%m%d")
-    recent_start = (td_obj - timedelta(days=25)).strftime("%Y-%m-%d")
-    lookback_75d = (td_obj - timedelta(days=75)).strftime("%Y-%m-%d")
-
-    old_prices, old_shares = store.get_series_for_codes(old_codes, since_date=lookback_75d)
-    existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
-
-    new_prices = collect_prices(etfs, beg=beg, cap_date=trade_date)
-    new_shares = backfill_share_history(etfs, trade_date, recent_start, existing_by_code=existing_by_code)
-
-    price_series, share_hist = _merge_series_dicts(etfs, old_prices, old_shares, new_prices, new_shares, trade_date)
-    daily_rows = _series_upsert_rows(
-        etfs, new_prices, new_shares, trade_date,
-        merged_prices=price_series, merged_shares=share_hist,
-    )
-    store.upsert_daily_series(daily_rows)
-
-    industry_ts = build_industry_timeseries(etfs, share_hist)
-    trend_rows = _trends_upsert_rows(industry_ts, only_since_date=recent_start)
-    store.upsert_industry_trends(trend_rows)
-
-    industries = aggregate_industries(etfs)
-    id_map = store.get_industry_id_map()
-    meta_row, industry_rows, etf_rows = build_supabase_rows(
-        trade_date, etfs, industries, price_series, share_hist,
-        industry_ts, old_meta.get("holder_periods") or [], existing_id_map=id_map,
-    )
-    store.sync_full_snapshot(meta_row, industry_rows, etf_rows)
-    try:
-        watch_cnt = sync_watch_pool(store, trade_date, master, only_pending=False)
-        if RUN is not None:
-            RUN["stats"]["watch_etfs_synced"] = watch_cnt
-    except Exception as exc:  # noqa
-        run_warn(f"ETF 关注池同步告警：{type(exc).__name__}: {exc}")
-    _record_run(
-        store, trade_date, num_nt_etfs=len(etfs),
-        num_industries=len(industries), rescan=False, old_meta=old_meta,
-    )
-    log.info("===== 每日增量完成，用时 %.1fs =====", time.time() - t0)
-    return True
+def newer_report_available(etf_codes, known_report_date):
+    has_new, _ = _check_newer_report(etf_codes, known_report_date)
+    return has_new
 
 
 def _clamp_start_date(raw_date):
@@ -991,8 +957,9 @@ def _clamp_start_date(raw_date):
     return default_start if s < default_start else s
 
 
-def sync_watch_pool(store, trade_date, master=None, only_pending=False):
+def sync_watch_pool(store, trade_date, master=None, only_pending=False, stats_prefix=""):
     """同步公用 etf_daily_series 中的 ETF 关注池标的，并触发 Postgres 重算汇总。"""
+    global _STATS_PREFIX
     watch_rows = store.get_watch_etfs()
     if not watch_rows:
         return 0
@@ -1034,16 +1001,21 @@ def sync_watch_pool(store, trade_date, master=None, only_pending=False):
 
     new_prices = {}
     new_shares = {}
-    if normal_recs:
-        new_prices.update(collect_prices(normal_recs, beg=beg_recent, cap_date=trade_date))
-        new_shares.update(backfill_share_history(normal_recs, trade_date, recent_start, existing_by_code=existing_by_code))
-    if pending_recs:
-        by_start = {}
-        for rec in pending_recs:
-            by_start.setdefault(rec["backfill_start_date"], []).append(rec)
-        for sd, group_recs in sorted(by_start.items()):
-            new_prices.update(collect_prices(group_recs, beg=sd.replace("-", ""), cap_date=trade_date))
-            new_shares.update(backfill_share_history(group_recs, trade_date, sd, existing_by_code=existing_by_code))
+    prev_prefix = _STATS_PREFIX
+    _STATS_PREFIX = stats_prefix or ""
+    try:
+        if normal_recs:
+            new_prices.update(collect_prices(normal_recs, beg=beg_recent, cap_date=trade_date))
+            new_shares.update(backfill_share_history(normal_recs, trade_date, recent_start, existing_by_code=existing_by_code))
+        if pending_recs:
+            by_start = {}
+            for rec in pending_recs:
+                by_start.setdefault(rec["backfill_start_date"], []).append(rec)
+            for sd, group_recs in sorted(by_start.items()):
+                new_prices.update(collect_prices(group_recs, beg=sd.replace("-", ""), cap_date=trade_date))
+                new_shares.update(backfill_share_history(group_recs, trade_date, sd, existing_by_code=existing_by_code))
+    finally:
+        _STATS_PREFIX = prev_prefix
 
     for c in codes:
         if c in master and master[c].get("share") is not None:
@@ -1066,29 +1038,259 @@ def sync_watch_pool(store, trade_date, master=None, only_pending=False):
     return len(all_recs)
 
 
-def run_backfill_codes(codes, start_date=None, dry_run=False):
-    """按需单标的/批量快速回填入口（供 Edge Function 触发 Actions）。"""
+# ==================================================================
+# 拆分任务执行器（供 collector_runs 任务表调度调用）
+# ==================================================================
+def execute_daily_sync(store, payload=None, task=None):
+    """任务 1：每日增量同步（仅查 SSE + 既定标的近 25 日份额/价格 + 关注池增量，不重扫全市场 SZSE/持有人）。"""
     t0 = time.time()
-    run_start("backfill_codes")
-    store = SupabaseStore(dry_run=dry_run)
+    payload = payload or {}
+    task_id = (task or {}).get("id")
+    run_start("daily_sync" if task_id is not None else "daily", task_id=task_id)
+    S.reset_source_breakers()
+
     old_meta = store.get_meta()
+    old_etfs = store.get_etfs()
+    if not old_meta or not old_etfs:
+        if task_id is not None:
+            try:
+                store.enqueue_task(
+                    "full_init",
+                    payload={},
+                    trigger_source="auto_fallback",
+                    priority=C.TASK_PRIORITIES["full_init"],
+                    dedupe_key="full_init:bootstrap",
+                )
+            except Exception as exc:  # noqa
+                log.warning("自动入队 full_init 失败：%s", exc)
+            run_warn("Supabase 无既有国家队数据，已自动入队 full_init 初始化任务")
+            _record_run(store, None, old_meta=old_meta)
+            return True
+        log.warning("Supabase 无既有数据 → 回退初始化")
+        return run_init(dry_run=getattr(store, "dry_run", False))
+
+    trade_date, sse_map = S.fetch_sse_shares_latest()
+    if RUN is not None:
+        RUN["stats"]["sse_etfs"] = len(sse_map)
+        RUN["stats"]["trade_date"] = trade_date
+
+    if not sse_map or not trade_date:
+        sse_err = S.get_last_sse_error()
+        if sse_err and RUN is not None:
+            RUN["stats"]["sse_error"] = sse_err
+        diag = f"（{sse_err}）" if sse_err else ""
+        run_warn(f"上交所份额接口本次不可达{diag}（trade_date={trade_date}）→ 等待重试")
+        _record_run(store, trade_date, old_meta=old_meta)
+        return RETRY if task_id is not None else SKIP
+
+    if str(old_meta.get("trade_date")) == str(trade_date):
+        log.info("行情日 %s 已是最新、无新增 → 短路并检查关注池待回填", trade_date)
+        if task_id is not None:
+            try:
+                pending_watch = [
+                    r for r in store.get_watch_etfs()
+                    if r.get("sync_status") == "pending_backfill"
+                ]
+                enqueued = []
+                for wr in pending_watch:
+                    code = wr.get("code")
+                    if not code:
+                        continue
+                    store.enqueue_task(
+                        "etf_sync",
+                        payload={"codes": [code], "start_date": wr.get("backfill_start_date")},
+                        trigger_source="auto_watch",
+                        priority=C.TASK_PRIORITIES["etf_sync"],
+                        dedupe_key=f"etf_sync:{code}",
+                    )
+                    enqueued.append(code)
+                if enqueued and RUN is not None:
+                    RUN["stats"]["enqueued_etf_sync"] = enqueued
+            except Exception as exc:  # noqa
+                log.warning("关注池待回填检查失败：%s", exc)
+        else:
+            try:
+                sync_watch_pool(store, trade_date, sse_map, only_pending=True, stats_prefix="watch_")
+            except Exception as exc:  # noqa
+                log.warning("关注池待回填检查失败：%s", exc)
+        RUN["stats"]["no_new_trading_day"] = True
+        RUN["stats"]["already_latest"] = True
+        _record_run(
+            store, trade_date,
+            num_nt_etfs=old_meta.get("num_nt_etfs"),
+            num_industries=old_meta.get("num_industries"),
+            rescan=False, old_meta=old_meta,
+        )
+        return True
+
+    old_codes = [r["code"] for r in old_etfs]
+    etfs = []
+    for row in old_etfs:
+        code = row["code"]
+        exch = row["exchange"]
+        sh = sse_map[code]["share"] if (exch == "sh" and code in sse_map) else row.get("total_share", 0.0)
+        etfs.append({
+            "code": code,
+            "name": row["name"],
+            "exchange": exch,
+            "industry": row["industry"],
+            "index_name": row.get("index_name", ""),
+            "total_share": sh,
+            "report_share": row.get("report_share", 0.0),
+            "close": row.get("close"),
+            "nt_amount": row.get("nt_amount", 0.0),
+            "nt_amount_prev": row.get("nt_amount_prev", 0.0),
+            "nt_ratio": row.get("nt_ratio", 0.0),
+            "nt_ratio_prev": row.get("nt_ratio_prev", 0.0),
+            "nt_value": row.get("nt_value"),
+            "is_new": bool(row.get("is_new", False)),
+            "report_date": row.get("report_date"),
+            "prev_report_date": row.get("prev_report_date"),
+            "nt_holders": row.get("nt_holders_json") or [],
+            "all_holders": row.get("all_holders_json") or [],
+        })
+
+    td_obj = datetime.strptime(trade_date, "%Y-%m-%d").date()
+    beg = (td_obj - timedelta(days=60)).strftime("%Y%m%d")
+    recent_start = (td_obj - timedelta(days=25)).strftime("%Y-%m-%d")
+    lookback_75d = (td_obj - timedelta(days=75)).strftime("%Y-%m-%d")
+
+    old_prices, old_shares = store.get_series_for_codes(old_codes, since_date=lookback_75d)
+    existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
+
+    new_prices = collect_prices(etfs, beg=beg, cap_date=trade_date)
+    new_shares = backfill_share_history(
+        etfs, trade_date, recent_start,
+        existing_by_code=existing_by_code,
+        prefetched_sse={trade_date: sse_map},
+    )
+
+    price_series, share_hist = _merge_series_dicts(etfs, old_prices, old_shares, new_prices, new_shares, trade_date)
+    for r in etfs:
+        if r["exchange"] == "sz" and share_hist.get(r["code"]):
+            r["total_share"] = share_hist[r["code"]][-1][1]
+
+    daily_rows = _series_upsert_rows(
+        etfs, new_prices, new_shares, trade_date,
+        merged_prices=price_series, merged_shares=share_hist,
+    )
+    store.upsert_daily_series(daily_rows)
+
+    industry_ts = build_industry_timeseries(etfs, share_hist)
+    trend_rows = _trends_upsert_rows(industry_ts, only_since_date=recent_start)
+    store.upsert_industry_trends(trend_rows)
+
+    industries = aggregate_industries(etfs)
+    id_map = store.get_industry_id_map()
+    meta_row, industry_rows, etf_rows = build_supabase_rows(
+        trade_date, etfs, industries, price_series, share_hist,
+        industry_ts, old_meta.get("holder_periods") or [], existing_id_map=id_map,
+    )
+    store.sync_full_snapshot(meta_row, industry_rows, etf_rows)
+    try:
+        watch_cnt = sync_watch_pool(store, trade_date, sse_map, only_pending=False, stats_prefix="watch_")
+        if RUN is not None:
+            RUN["stats"]["watch_etfs_synced"] = watch_cnt
+    except Exception as exc:  # noqa
+        run_warn(f"ETF 关注池同步告警：{type(exc).__name__}: {exc}")
+
+    _record_run(
+        store, trade_date, num_nt_etfs=len(etfs),
+        num_industries=len(industries), rescan=False, old_meta=old_meta,
+    )
+    log.info("===== 每日增量完成，用时 %.1fs =====", time.time() - t0)
+    return True
+
+
+def execute_holder_sync(store, payload=None, task=None):
+    """任务 2：股东信息同步（检测半年报/年报新报告期，有更新或 force=True 时全市场扫描国家队十大持有人）。"""
+    payload = payload or {}
+    task_id = (task or {}).get("id")
+    force = bool(payload.get("force", False))
+    no_holder_history = bool(payload.get("no_holder_history", False))
+    start_date = payload.get("start_date") or payload.get("start")
+
+    run_start("holder_sync", task_id=task_id)
+    S.reset_source_breakers()
+
+    old_meta = store.get_meta()
+    old_etfs = store.get_etfs()
+    if not force and old_meta and old_etfs:
+        old_codes = [r["code"] for r in old_etfs]
+        has_new, sample_ok = _check_newer_report(old_codes, old_meta.get("report_date"))
+        if sample_ok == 0:
+            run_warn("抽查持有人报告期接口不可达，稍后重试")
+            _record_run(store, old_meta.get("trade_date"), old_meta=old_meta)
+            return RETRY
+        if not has_new:
+            RUN["stats"]["no_new_report"] = True
+            RUN["stats"]["known_report_date"] = old_meta.get("report_date")
+            _record_run(
+                store,
+                old_meta.get("trade_date"),
+                num_nt_etfs=old_meta.get("num_nt_etfs"),
+                num_industries=old_meta.get("num_industries"),
+                rescan=False,
+                old_meta=old_meta,
+            )
+            return True
+
+    return _run_full_rescan_core(
+        store,
+        mode_name="holder_sync",
+        task_id=task_id,
+        start_date=start_date,
+        no_holder_history=no_holder_history,
+        incomplete_status=RETRY,
+    )
+
+
+def execute_etf_sync(store, payload=None, task=None):
+    """任务 3：单个/批量 ETF 同步（深市 ETF 不强依赖 SSE 交易日；支持历史区间回补）。"""
+    t0 = time.time()
+    payload = payload or {}
+    task_id = (task or {}).get("id")
+    mode_name = payload.get("_legacy_mode") or "etf_sync"
+    run_start(mode_name, task_id=task_id)
+    S.reset_source_breakers()
+
+    raw_codes = payload.get("codes", [])
+    if isinstance(raw_codes, str):
+        raw_codes = [c.strip() for c in raw_codes.split(",") if c.strip()]
 
     clean_codes = []
     seen = set()
-    for c in codes or []:
+    for c in raw_codes or []:
         c = str(c).strip()
         if len(c) == 6 and c.isdigit() and c not in seen:
             seen.add(c)
             clean_codes.append(c)
 
     if not clean_codes:
-        run_err("backfill_codes 缺少有效的 6 位 ETF 代码")
+        run_err("etf_sync 缺少有效的 6 位 ETF 代码")
+        _record_run(store, None)
         return False
 
-    sse_date, sse_map = S.fetch_sse_shares_latest()
-    trade_date = sse_date or (str(old_meta.get("trade_date"))[:10] if old_meta.get("trade_date") else None)
-    if not trade_date:
-        trade_date = (datetime.now(CN_TZ).date() - timedelta(days=1)).strftime("%Y-%m-%d")
+    start_date = payload.get("start_date") or payload.get("start") or None
+    old_meta = store.get_meta()
+
+    has_sh = any(S.exchange_prefix(c) == "sh" for c in clean_codes)
+    if "_prefetched_trade_date" in payload:
+        sse_date = payload.get("_prefetched_trade_date")
+        sse_map = payload.get("_prefetched_sse_map") or {}
+    else:
+        sse_date, sse_map = S.fetch_sse_shares_latest() if has_sh else (None, {})
+
+    sz_fallback_date = None
+    if not sse_date and not getattr(store, "dry_run", False):
+        sz_fallback_date = S.fetch_latest_trade_date_fallback()
+
+    trade_date = (
+        sse_date
+        or sz_fallback_date
+        or (str(old_meta.get("trade_date"))[:10] if old_meta.get("trade_date") else None)
+        or (datetime.now(CN_TZ).date() - timedelta(days=1)).strftime("%Y-%m-%d")
+    )
 
     watch_start_map = {}
     if not start_date:
@@ -1105,7 +1307,11 @@ def run_backfill_codes(codes, start_date=None, dry_run=False):
             "code": c,
             "exchange": S.exchange_prefix(c),
             "nt_amount": 0.0,
-            "backfill_start_date": _clamp_start_date(start_date) if start_date else watch_start_map.get(c, C.DEFAULT_START_DATE),
+            "backfill_start_date": (
+                _clamp_start_date(start_date)
+                if start_date
+                else watch_start_map.get(c, C.DEFAULT_START_DATE)
+            ),
         }
         for c in clean_codes
     ]
@@ -1140,22 +1346,101 @@ def run_backfill_codes(codes, start_date=None, dry_run=False):
         store.upsert_daily_series(daily_rows)
 
     store.call_rpc("recompute_watch_aggregates")
+
+    sse_err = S.get_last_sse_error()
+    need_retry = False
+    for c in clean_codes:
+        has_any = bool(price_series.get(c) or share_hist.get(c))
+        if not has_any:
+            if S.exchange_prefix(c) == "sh" and sse_err:
+                need_retry = True
+                run_warn(f"标的 {c} 上交所接口不可达（{sse_err}），等待重试")
+            else:
+                run_warn(f"标的 {c} 未获取到有效行情或份额数据")
+                try:
+                    store.update_watch_etf_sync_error(c, "error", "未获取到有效行情或份额数据")
+                except Exception:  # noqa
+                    pass
+
+    RUN["stats"]["etf_sync_codes"] = clean_codes
     RUN["stats"]["backfill_codes"] = clean_codes
     RUN["stats"]["daily_rows"] = len(daily_rows)
+    RUN["stats"]["trade_date"] = trade_date
+
+    if need_retry and len(daily_rows) == 0:
+        _record_run(store, trade_date, rescan=False, old_meta=old_meta)
+        return RETRY if task_id is not None else False
+
     _record_run(store, trade_date, rescan=False, old_meta=old_meta)
-    log.info("===== 按需回填完成（%s），写入 %d 行，用时 %.1fs =====", ",".join(clean_codes), len(daily_rows), time.time() - t0)
+    log.info("===== 单标的/批量同步完成（%s），写入 %d 行，用时 %.1fs =====", ",".join(clean_codes), len(daily_rows), time.time() - t0)
     return True
 
 
-def run_deep_history(dry_run=False):
+def execute_watch_pool_sync(store, payload=None, task=None):
+    """任务 4：关注池独立同步任务（不涉及国家队全市场重扫）。"""
     t0 = time.time()
-    run_start("deep")
-    store = SupabaseStore(dry_run=dry_run)
+    payload = payload or {}
+    task_id = (task or {}).get("id")
+    only_pending = bool(payload.get("only_pending", False))
+    run_start("watch_pool_sync", task_id=task_id)
+    S.reset_source_breakers()
+
+    old_meta = store.get_meta()
+    watch_rows = store.get_watch_etfs()
+    if not watch_rows:
+        RUN["stats"]["watch_etfs_synced"] = 0
+        _record_run(store, old_meta.get("trade_date"), rescan=False, old_meta=old_meta)
+        return True
+
+    has_sh = any((r.get("exchange") or S.exchange_prefix(r["code"])) == "sh" for r in watch_rows)
+    sse_date, sse_map = S.fetch_sse_shares_latest() if (has_sh or not only_pending) else (None, {})
+    sz_date = None if (sse_date or getattr(store, "dry_run", False)) else S.fetch_latest_trade_date_fallback()
+    trade_date = (
+        sse_date
+        or sz_date
+        or (str(old_meta.get("trade_date"))[:10] if old_meta.get("trade_date") else None)
+    )
+    if not trade_date:
+        run_warn("无法确定最新交易日，关注池同步需重试")
+        _record_run(store, None, old_meta=old_meta)
+        return RETRY
+
+    cnt = sync_watch_pool(store, trade_date, sse_map, only_pending=only_pending)
+    RUN["stats"]["watch_etfs_synced"] = cnt
+    RUN["stats"]["trade_date"] = trade_date
+    _record_run(store, trade_date, rescan=False, old_meta=old_meta)
+    log.info("===== 关注池同步完成（%d 只），用时 %.1fs =====", cnt, time.time() - t0)
+    return True
+
+
+def execute_full_init(store, payload=None, task=None):
+    """任务 5：全量初始化同步。"""
+    payload = payload or {}
+    task_id = (task or {}).get("id")
+    start_date = payload.get("start_date") or payload.get("start")
+    no_holder_history = bool(payload.get("no_holder_history", False))
+    return _run_full_rescan_core(
+        store,
+        mode_name="full_init",
+        task_id=task_id,
+        start_date=start_date,
+        no_holder_history=no_holder_history,
+        incomplete_status=RETRY if task_id is not None else SKIP,
+    )
+
+
+def execute_deep_history_sync(store, payload=None, task=None):
+    """任务 6：全市场历史报告期深度回补。"""
+    t0 = time.time()
+    task_id = (task or {}).get("id")
+    run_start("deep_history_sync" if task_id is not None else "deep", task_id=task_id)
+    S.reset_source_breakers()
+
     trade_date, master = build_etf_master()
     if not master or not trade_date:
-        run_err("无法获取全市场列表，终止")
+        run_err("无法获取全市场列表，需重试" if task_id is not None else "无法获取全市场列表，终止")
         _record_run(store, trade_date)
-        return False
+        return RETRY if task_id is not None else False
 
     codes = list(master.keys())
     log.info("深度历史回补：扫描全市场 %d 只 ETF...", len(codes))
@@ -1192,3 +1477,63 @@ def run_deep_history(dry_run=False):
     _record_run(store, trade_date)
     log.info("===== 深度回补完成，用时 %.0fs：历史国家队 ETF %d 只 =====", time.time() - t0, found)
     return True
+
+
+TASK_EXECUTORS = {
+    "daily_sync": execute_daily_sync,
+    "holder_sync": execute_holder_sync,
+    "etf_sync": execute_etf_sync,
+    "watch_pool_sync": execute_watch_pool_sync,
+    "full_init": execute_full_init,
+    "deep_history_sync": execute_deep_history_sync,
+}
+
+
+# ==================================================================
+# 向后兼容包装入口（兼容现有单测与本地脚本直接调用）
+# ==================================================================
+def run_init(start_date=None, no_holder_history=False, dry_run=False):
+    store = SupabaseStore(dry_run=dry_run)
+    return _run_full_rescan_core(
+        store,
+        mode_name="init",
+        task_id=None,
+        start_date=start_date,
+        no_holder_history=no_holder_history,
+        incomplete_status=SKIP,
+    )
+
+
+def run_daily(no_report_check=False, dry_run=False):
+    store = SupabaseStore(dry_run=dry_run)
+    if not no_report_check:
+        old_meta = store.get_meta()
+        old_etfs = store.get_etfs()
+        if old_meta and old_etfs:
+            old_codes = [r["code"] for r in old_etfs]
+            if newer_report_available(old_codes, old_meta.get("report_date")):
+                log.info("检测到新报告期 → 升级为初始化")
+                return run_init(dry_run=dry_run)
+    return execute_daily_sync(store, payload={}, task=None)
+
+
+def run_backfill_codes(codes, start_date=None, dry_run=False):
+    """按需单标的/批量快速回填入口（供测试与本地脚本直接调用）。"""
+    store = SupabaseStore(dry_run=dry_run)
+    payload = {
+        "codes": codes,
+        "start_date": start_date,
+        "_legacy_mode": "backfill_codes",
+    }
+    if dry_run:
+        sse_date, sse_map = S.fetch_sse_shares_latest()
+        payload["_prefetched_trade_date"] = sse_date
+        payload["_prefetched_sse_map"] = sse_map
+    res = execute_etf_sync(store, payload=payload, task=None)
+    return res is True
+
+
+def run_deep_history(dry_run=False):
+    store = SupabaseStore(dry_run=dry_run)
+    res = execute_deep_history_sync(store, payload={}, task=None)
+    return res is True

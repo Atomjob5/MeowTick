@@ -366,6 +366,13 @@ public struct CollectorRun: Codable, Sendable, Equatable, Identifiable {
     public let runAt: String
     public let runAtCn: String
     public let mode: String
+    public let taskType: String?
+    public let triggerSource: String?
+    public let attemptCount: Int?
+    public let maxAttempts: Int?
+    public let createdAt: String?
+    public let startedAt: String?
+    public let finishedAt: String?
     public let status: String
     public let tradeDate: String?
     public let isNewTradingDay: Bool
@@ -381,6 +388,13 @@ public struct CollectorRun: Codable, Sendable, Equatable, Identifiable {
         case runAt = "run_at"
         case runAtCn = "run_at_cn"
         case mode
+        case taskType = "task_type"
+        case triggerSource = "trigger_source"
+        case attemptCount = "attempt_count"
+        case maxAttempts = "max_attempts"
+        case createdAt = "created_at"
+        case startedAt = "started_at"
+        case finishedAt = "finished_at"
         case status
         case tradeDate = "trade_date"
         case isNewTradingDay = "is_new_trading_day"
@@ -390,6 +404,48 @@ public struct CollectorRun: Codable, Sendable, Equatable, Identifiable {
         case durationSec = "duration_sec"
         case warningsJson = "warnings_json"
         case errorsJson = "errors_json"
+    }
+
+    public var effectiveTaskType: String {
+        taskType ?? mode
+    }
+
+    public var displayTaskName: String {
+        switch effectiveTaskType {
+        case "daily_sync", "daily":
+            return "每日增量"
+        case "holder_sync":
+            return "股东信息"
+        case "etf_sync", "backfill_codes":
+            return "单标的同步"
+        case "watch_pool_sync":
+            return "关注池同步"
+        case "full_init", "init":
+            return "全量初始化"
+        case "deep_history_sync", "deep":
+            return "深度历史"
+        default:
+            return effectiveTaskType.uppercased()
+        }
+    }
+
+    public var statusDisplayTitle: String {
+        switch status {
+        case "pending":
+            return "待开始"
+        case "running":
+            return "执行中"
+        case "ok":
+            return "成功"
+        case "warning":
+            return "含警告"
+        case "error":
+            return "失败"
+        case "cancelled":
+            return "已取消"
+        default:
+            return status
+        }
     }
 }
 
@@ -697,6 +753,9 @@ public struct WatchMutationResponse: Codable, Sendable, Equatable {
     public let backfillTriggered: Bool?
     public let importedIndustries: Int?
     public let importedEtfs: Int?
+    public let taskId: Int?
+    public let taskType: String?
+    public let taskStatus: String?
 
     enum CodingKeys: String, CodingKey {
         case ok, code, name, industry
@@ -704,6 +763,9 @@ public struct WatchMutationResponse: Codable, Sendable, Equatable {
         case backfillTriggered = "backfill_triggered"
         case importedIndustries = "imported_industries"
         case importedEtfs = "imported_etfs"
+        case taskId = "task_id"
+        case taskType = "task_type"
+        case taskStatus = "task_status"
     }
 }
 

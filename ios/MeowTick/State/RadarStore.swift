@@ -753,9 +753,10 @@ public final class WatchPoolStore {
     }
 
     public func triggerSync(
-        mode: String = "daily",
+        mode: String = "daily_sync",
         codes: [String] = [],
-        startDate: String? = nil
+        startDate: String? = nil,
+        force: Bool = false
     ) async throws -> WatchMutationResponse {
         let token = try requireToken()
         isMutating = true
@@ -764,7 +765,8 @@ public final class WatchPoolStore {
             token: token,
             mode: mode,
             codes: codes,
-            startDate: startDate
+            startDate: startDate,
+            force: force
         )
     }
 

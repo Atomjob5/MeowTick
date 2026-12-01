@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""初始化 / 全量采集入口（写入 Supabase Postgres）。"""
+"""初始化 / 全量采集入口（写入 Supabase Postgres collector_runs 任务队列）。"""
 import os
 import sys
 import argparse
@@ -7,6 +7,8 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import collect  # noqa: E402
+import task_runner  # noqa: E402
+from supabase_sync import SupabaseStore  # noqa: E402
 
 
 def main():
@@ -18,18 +20,6 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="不写入 Supabase，仅打印/演练")
     args = ap.parse_args()
 
-    if args.deep_history:
-        try:
-            ok = collect.run_deep_history(dry_run=args.dry_run)
-            sys.exit(0 if ok else 1)
-        except KeyboardInterrupt:
-            log.warning("用户中断")
-            sys.exit(130)
-        except Exception as e:  # noqa
-            collect.write_run_error(f"深度回补异常：{type(e).__name__}: {e}", dry_run=args.dry_run)
-            log.exception("深度回补异常")
-            sys.exit(1)
-
     if args.start:
         try:
             datetime.strptime(args.start, "%Y-%m-%d")
@@ -39,15 +29,40 @@ def main():
 
     try:
         collect.start_budget()
-        ok = collect.run_init(
-            start_date=args.start,
+        if args.dry_run:
+            if args.deep_history:
+                ok = collect.run_deep_history(dry_run=True)
+                sys.exit(0 if ok else 1)
+            ok = collect.run_init(
+                start_date=args.start,
+                no_holder_history=args.no_holder_history,
+                dry_run=True,
+            )
+            if ok in (collect.SKIP, collect.RETRY):
+                log.error("数据源不可达或全量重扫未跑完 → 请稍后重试")
+                sys.exit(1)
+            sys.exit(0 if ok else 1)
+
+        store = SupabaseStore(dry_run=False)
+        task_type = "deep_history_sync" if args.deep_history else "full_init"
+        task = task_runner.enqueue_explicit_task(
+            store,
+            raw_task_type=task_type,
+            start_date=args.start or "",
             no_holder_history=args.no_holder_history,
-            dry_run=args.dry_run,
+            trigger_source="cli",
+            log=log,
         )
-        if ok == collect.SKIP:
-            log.error("数据源不可达或全量重扫未跑完 → 请稍后重试")
-            sys.exit(1)
-        sys.exit(0 if ok else 1)
+        task_runner.list_pending_and_report(store, task_types=[task["task_type"]], log=log)
+        _cnt, should_fail = task_runner.run_pending_tasks(
+            store,
+            worker_id=task_runner.default_worker_id(),
+            task_types=[task["task_type"]],
+            max_tasks=1,
+            strict_source=True,
+            log=log,
+        )
+        sys.exit(1 if should_fail else 0)
     except KeyboardInterrupt:
         log.warning("用户中断")
         sys.exit(130)

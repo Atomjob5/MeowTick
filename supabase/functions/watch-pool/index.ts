@@ -239,8 +239,87 @@ async function fetchExternalETFQuote(
   return null;
 }
 
+type CollectorTaskType =
+  | "daily_sync"
+  | "holder_sync"
+  | "etf_sync"
+  | "watch_pool_sync"
+  | "full_init"
+  | "deep_history_sync";
+
+const TASK_PRIORITIES: Record<CollectorTaskType, number> = {
+  etf_sync: 10,
+  daily_sync: 50,
+  watch_pool_sync: 60,
+  holder_sync: 70,
+  full_init: 80,
+  deep_history_sync: 90,
+};
+
+function normalizeTaskType(raw: unknown): CollectorTaskType {
+  const s = String(raw ?? "").trim();
+  switch (s) {
+    case "daily":
+    case "daily_sync":
+    case "":
+      return "daily_sync";
+    case "backfill_codes":
+    case "etf_sync":
+      return "etf_sync";
+    case "holder_sync":
+    case "holders":
+      return "holder_sync";
+    case "watch_pool_sync":
+    case "watch":
+      return "watch_pool_sync";
+    case "init":
+    case "full_init":
+      return "full_init";
+    case "deep":
+    case "deep_history_sync":
+      return "deep_history_sync";
+    default:
+      return "daily_sync";
+  }
+}
+
+function cnTodayString(): string {
+  const cnMs = Date.now() + 8 * 3600 * 1000;
+  return new Date(cnMs).toISOString().slice(0, 10);
+}
+
+interface EnqueuedTask {
+  id: number;
+  task_type: string;
+  status: string;
+}
+
+async function enqueueCollectorTask(
+  db: AdminRestClient,
+  params: {
+    taskType: CollectorTaskType;
+    payload?: Record<string, unknown>;
+    triggerSource?: string;
+    priority?: number;
+    dedupeKey?: string | null;
+  },
+): Promise<EnqueuedTask> {
+  return await db.request<EnqueuedTask>(
+    "POST",
+    "/rpc/enqueue_collector_task",
+    {
+      p_task_type: params.taskType,
+      p_payload: params.payload ?? {},
+      p_trigger_source: params.triggerSource ?? "edge_function",
+      p_priority: params.priority ?? TASK_PRIORITIES[params.taskType] ?? 50,
+      p_dedupe_key: params.dedupeKey ?? null,
+      p_max_attempts: 3,
+    },
+  );
+}
+
 async function triggerGitHubWorkflow(params: {
-  mode: "daily" | "backfill_codes";
+  mode: CollectorTaskType | "run_pending" | "daily" | "backfill_codes";
   codes?: string;
   start?: string | null;
 }): Promise<{ ok: boolean; status?: number; error?: string }> {
@@ -652,13 +731,29 @@ Deno.serve(async (req: Request) => {
 
         const stats = await db.recompute();
         let backfillTriggered = false;
-        if (!hasSeries && autoBackfill) {
-          const dispatch = await triggerGitHubWorkflow({
-            mode: "backfill_codes",
-            codes: code,
-            start: historyStartDate,
-          });
-          backfillTriggered = dispatch.ok;
+        let taskId: number | null = null;
+        if (!hasSeries) {
+          try {
+            const task = await enqueueCollectorTask(db, {
+              taskType: "etf_sync",
+              payload: {
+                codes: [code],
+                ...(historyStartDate ? { start_date: historyStartDate } : {}),
+              },
+              triggerSource: "edge_function",
+              priority: TASK_PRIORITIES.etf_sync,
+              dedupeKey: `etf_sync:${code}`,
+            });
+            taskId = task?.id ?? null;
+          } catch (err) {
+            console.error("enqueue etf_sync failed:", err);
+          }
+          if (autoBackfill) {
+            const dispatch = await triggerGitHubWorkflow({
+              mode: "run_pending",
+            });
+            backfillTriggered = dispatch.ok;
+          }
         }
 
         return jsonResponse({
@@ -669,36 +764,67 @@ Deno.serve(async (req: Request) => {
           sync_status: hasSeries ? "synced" : "pending_backfill",
           backfill_triggered: backfillTriggered,
           backfill_start_date: historyStartDate,
+          task_id: taskId,
+          task_type: !hasSeries ? "etf_sync" : null,
           stats,
         });
       }
 
       case "trigger_sync": {
-        const mode = payload.mode === "backfill_codes" ? "backfill_codes" : "daily";
+        const taskType = normalizeTaskType(payload.mode);
         const start = normalizeStartDate(payload.start);
+        const force = payload.force === true;
         const rawCodes = Array.isArray(payload.codes)
           ? payload.codes
           : (typeof payload.codes === "string" ? payload.codes.split(",") : []);
         const validCodes = Array.from(
           new Set(rawCodes.map((c) => validateCode(c)).filter((c): c is string => Boolean(c))),
         );
-        if (mode === "backfill_codes" && validCodes.length === 0) {
+        if (taskType === "etf_sync" && validCodes.length === 0) {
           return jsonResponse({ error: "缺少有效的 ETF 代码" }, 400);
         }
-        const codesStr = validCodes.join(",");
+
+        const taskPayload: Record<string, unknown> = {};
+        if (validCodes.length > 0) taskPayload.codes = validCodes;
+        if (start) taskPayload.start_date = start;
+        if (force) taskPayload.force = true;
+
+        const dedupeKey = taskType === "etf_sync"
+          ? `etf_sync:${validCodes.join(",")}`
+          : ((taskType === "daily_sync" || taskType === "holder_sync" || taskType === "watch_pool_sync") && !force
+            ? `${taskType}:${cnTodayString()}`
+            : null);
+
+        const task = await enqueueCollectorTask(db, {
+          taskType,
+          payload: taskPayload,
+          triggerSource: "edge_function",
+          priority: TASK_PRIORITIES[taskType] ?? 50,
+          dedupeKey,
+        });
+
         const dispatch = await triggerGitHubWorkflow({
-          mode,
-          codes: codesStr || undefined,
-          start,
+          mode: "run_pending",
         });
         if (!dispatch.ok) {
-          return jsonResponse({ error: dispatch.error ?? "触发 GitHub Actions 失败" }, 502);
+          return jsonResponse(
+            {
+              error: dispatch.error ?? "任务已写入队列，但触发 GitHub Actions 失败",
+              task_id: task?.id ?? null,
+              task_type: taskType,
+              task_status: task?.status ?? "pending",
+            },
+            502,
+          );
         }
         return jsonResponse({
           ok: true,
           backfill_triggered: true,
-          mode,
-          codes: codesStr || null,
+          mode: taskType,
+          task_id: task?.id ?? null,
+          task_type: taskType,
+          task_status: task?.status ?? "pending",
+          codes: validCodes.join(",") || null,
           start,
         });
       }

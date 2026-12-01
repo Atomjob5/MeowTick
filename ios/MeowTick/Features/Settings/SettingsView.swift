@@ -54,6 +54,9 @@ struct SettingsView: View {
             case "ok": return "数据已是最新"
             case "warning": return "最近采集含警告"
             case "error": return "最近采集异常"
+            case "running": return "数据同步中"
+            case "pending": return "任务等待执行"
+            case "cancelled": return "最近任务已取消"
             default: return "就绪"
             }
         }()
@@ -339,6 +342,8 @@ struct SettingsView: View {
         case "ok": return MeowTheme.pine(scheme)
         case "warning": return MeowTheme.malt(scheme)
         case "error": return MeowTheme.coral(scheme)
+        case "running": return MeowTheme.accent(scheme, style: themeStyle)
+        case "pending", "cancelled": return MeowTheme.ink3(scheme, style: themeStyle)
         default: return MeowTheme.ink3(scheme)
         }
     }
@@ -1661,7 +1666,7 @@ private struct AddWatchETFSheet: View {
         defer { isTriggeringSync = false }
         do {
             _ = try await watchStore.triggerSync(
-                mode: "backfill_codes",
+                mode: "etf_sync",
                 codes: [prompt.code],
                 startDate: prompt.startDate
             )

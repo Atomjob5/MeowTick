@@ -132,8 +132,8 @@ public actor SupabaseClient {
 
     public func fetchCollectorRuns(limit: Int = 50) async throws -> [CollectorRun] {
         let query = [
-            URLQueryItem(name: "select", value: "id,run_at,run_at_cn,mode,status,trade_date,is_new_trading_day,num_nt_etfs,num_industries,report_rescan,duration_sec,warnings_json,errors_json"),
-            URLQueryItem(name: "order", value: "run_at.desc,id.desc"),
+            URLQueryItem(name: "select", value: "id,run_at,run_at_cn,mode,task_type,trigger_source,attempt_count,max_attempts,created_at,started_at,finished_at,status,trade_date,is_new_trading_day,num_nt_etfs,num_industries,report_rescan,duration_sec,warnings_json,errors_json"),
+            URLQueryItem(name: "order", value: "id.desc"),
             URLQueryItem(name: "limit", value: "\(limit)"),
         ]
         let (rows, _): ([CollectorRun], Int) = try await request(
@@ -274,9 +274,10 @@ public actor SupabaseClient {
 
     public func triggerWatchSync(
         token: String,
-        mode: String = "daily",
+        mode: String = "daily_sync",
         codes: [String] = [],
-        startDate: String? = nil
+        startDate: String? = nil,
+        force: Bool = false
     ) async throws -> WatchMutationResponse {
         var payload: [String: Any] = [
             "action": "trigger_sync",
@@ -287,6 +288,9 @@ public actor SupabaseClient {
         }
         if let startDate, !startDate.isEmpty {
             payload["start"] = startDate
+        }
+        if force {
+            payload["force"] = true
         }
         return try await callWatchPoolFunction(token: token, payload: payload)
     }

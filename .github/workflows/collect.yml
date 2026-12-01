@@ -10,18 +10,33 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "采集模式：daily=每日增量；init=初始化/全量；backfill_codes=按需单标的回填"
+        description: "任务类型：daily_sync=每日增量；holder_sync=股东信息；etf_sync=单标的同步；watch_pool_sync=关注池；full_init=全量；run_pending=仅执行待开始任务"
         type: choice
-        default: daily
-        options: [daily, init, backfill_codes]
+        default: daily_sync
+        options:
+          - daily_sync
+          - holder_sync
+          - etf_sync
+          - watch_pool_sync
+          - full_init
+          - deep_history_sync
+          - run_pending
+          - daily
+          - init
+          - backfill_codes
       start:
-        description: "起始日 YYYY-MM-DD（init / backfill_codes 模式可用，最早 2016-01-01）"
+        description: "起始日 YYYY-MM-DD（etf_sync / full_init / holder_sync 模式可用，最早 2016-01-01）"
         required: false
         default: ""
       codes:
-        description: "backfill_codes 模式的 ETF 代码列表（逗号分隔 6 位代码）"
+        description: "etf_sync / backfill_codes 模式的 ETF 代码列表（逗号分隔 6 位代码）"
         required: false
         default: ""
+      force:
+        description: "holder_sync 强制全市场重扫股东信息（跳过报告期抽查）"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: meowtick-collect
@@ -43,25 +58,40 @@ jobs:
       - name: 安装依赖
         run: pip install -r collector/requirements.txt
 
-      - name: 运行采集并写入 Supabase
+      - name: 1. 向 collector_runs 插入待开始任务
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          STRICT: ${{ github.event.schedule == '31 3 * * *' && '--strict-source' || '' }}
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python collector/task_runner.py enqueue --auto-schedule --trigger-source schedule $STRICT
+          elif [ "${{ github.event.inputs.mode }}" = "run_pending" ]; then
+            echo "mode=run_pending：待开始任务已由调用方写入 collector_runs，跳过入队步骤"
+          else
+            python collector/task_runner.py enqueue \
+              --task-type "${{ github.event.inputs.mode || 'daily_sync' }}" \
+              --codes "${{ github.event.inputs.codes }}" \
+              --start "${{ github.event.inputs.start }}" \
+              --force "${{ github.event.inputs.force }}" \
+              --trigger-source workflow_dispatch
+          fi
+
+      - name: 2. 获取待开始的任务信息
+        id: list_pending
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python collector/task_runner.py list-pending
+
+      - name: 3. 领取并执行待开始任务
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           RUN_BUDGET_SEC: "1080"
           STRICT: ${{ github.event.schedule == '31 3 * * *' && '--strict-source' || '' }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "init" ]; then
-            if [ -n "${{ github.event.inputs.start }}" ]; then
-              python collector/init.py --start "${{ github.event.inputs.start }}"
-            else
-              python collector/init.py
-            fi
-          elif [ "${{ github.event.inputs.mode }}" = "backfill_codes" ]; then
-            if [ -n "${{ github.event.inputs.start }}" ]; then
-              python collector/daily.py --backfill-codes "${{ github.event.inputs.codes }}" --start "${{ github.event.inputs.start }}"
-            else
-              python collector/daily.py --backfill-codes "${{ github.event.inputs.codes }}"
-            fi
-          else
-            python collector/daily.py $STRICT
-          fi
+          python collector/task_runner.py run \
+            --worker-id "gha-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --max-tasks 10 \
+            $STRICT
