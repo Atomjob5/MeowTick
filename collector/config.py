@@ -50,6 +50,16 @@ SHARE_BACKFILL_WORKERS = 4
 HOLDER_HISTORY_MAX_PERIODS = 0
 MAX_RETRIES = 3
 PRICE_FALLBACK_SINA = True
+PRICE_SOURCE_ORDER = tuple(
+    s.strip().lower()
+    for s in os.environ.get("PRICE_SOURCE_ORDER", "tencent,em,sina").split(",")
+    if s.strip()
+) or ("tencent", "em", "sina")
+TENCENT_HOST_COOLDOWN_SEC = float(os.environ.get("TENCENT_HOST_COOLDOWN_SEC", "120"))
+TDX_DAILY_PACKAGE_ENABLED = os.environ.get("TDX_DAILY_PACKAGE_ENABLED", "true").strip().lower() in (
+    "1", "true", "yes", "on",
+)
+EM_MIN_INTERVAL = float(os.environ.get("EM_MIN_INTERVAL", "1.0"))
 RUN_BUDGET_SEC = int(os.environ.get("RUN_BUDGET_SEC", 18 * 60))
 DEFAULT_START_DATE = "2016-01-01"
 MIN_DAILY_POINTS = 5
@@ -119,9 +129,21 @@ SSE_SHARE_URL = (
     "&sqlId=COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L&STAT_DATE={date}"
 )
 SZSE_LIST_URL = "https://www.szse.cn/api/report/ShowReport/data"
+SZSE_FUND_URL = "https://fund.szse.cn/api/report/ShowReport/data"
+SZSE_CALENDAR_URL = "https://www.szse.cn/api/report/exchange/onepersistenthour/monthList"
 SINA_HOLDER_PAGE = "https://stock.finance.sina.com.cn/fundInfo/view/FundInfo_JJCYR.php?symbol={code}"
 SINA_HOLDER_API = "https://stock.finance.sina.com.cn/fundInfo/api/openapi.php/CaihuiFundInfoService.getFundHolder"
 SINA_KLINE_URL = (
     "https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20_data=/CN_MarketDataService.getKLineData"
     "?symbol={prefix}{code}&scale=240&ma=no&datalen={datalen}"
+)
+TENCENT_KLINE_HOSTS = (
+    "https://web.ifzq.gtimg.cn",
+    "https://proxy.finance.qq.com/ifzqgtimg",
+    "https://ifzq.gtimg.cn",
+)
+TDX_PACKAGE_URL = "https://www.tdx.com.cn/products/data/data/g4day/{ymd}.zip"
+EM_CLIST_HOSTS = (
+    "https://push2.eastmoney.com",
+    "https://push2delay.eastmoney.com",
 )

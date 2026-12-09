@@ -394,7 +394,10 @@ def collect_prices(etfs, beg="0", cap_date=None):
             price_series[code] = series
             src_count[src] += 1
             if done % 30 == 0 or done == total:
-                log.info("  价格进度 %d/%d（东财 %d / 新浪兜底 %d）", done, total, src_count["em"], src_count["sina"])
+                log.info(
+                    "  价格进度 %d/%d（腾讯 %d / 东财 %d / 新浪 %d）",
+                    done, total, src_count["tencent"], src_count["em"], src_count["sina"],
+                )
 
     missing = []
     for rec in etfs:
@@ -410,15 +413,16 @@ def collect_prices(etfs, beg="0", cap_date=None):
     if RUN is not None:
         RUN["stats"][_stat_key("price_ok")] = len(etfs) - len(missing)
         RUN["stats"][_stat_key("price_total")] = len(etfs)
-        if src_count["sina"]:
-            RUN["stats"][_stat_key("price_from_sina")] = src_count["sina"]
+        for src_name in ("tencent", "em", "sina"):
+            if src_count[src_name]:
+                RUN["stats"][_stat_key(f"price_from_{src_name}")] = src_count[src_name]
 
     if missing and len(missing) == len(etfs):
-        run_warn(f"收盘价东财与新浪双源均不可用：{len(missing)} 只 ETF 全部未取到")
+        run_warn(f"收盘价全部数据源（腾讯/东财/新浪）均不可用：{len(missing)} 只 ETF 全部未取到")
     elif missing:
         log.info("  %d 只 ETF 本次未取到收盘价（用历史值）", len(missing))
     if src_count["sina"] >= max(5, len(etfs) // 10):
-        run_warn(f"收盘价主源(东财)不可用，{src_count['sina']}/{len(etfs)} 只 ETF 走新浪兜底取回")
+        run_warn(f"收盘价主源不可用，{src_count['sina']}/{len(etfs)} 只 ETF 走新浪兜底取回")
     return price_series
 
 
@@ -446,8 +450,11 @@ def backfill_share_history(etfs, trade_date, start_date, existing_by_code=None, 
             if all_dates and lo <= ds <= hi:
                 if ds in all_dates and any(ds not in by_code.get(c, empty) for c in sh_codes):
                     todo.append(ds)
-            elif d.weekday() < 5 or ds in all_dates:
-                todo.append(ds)
+            else:
+                cal_open = S.is_trading_day(ds)
+                is_open = cal_open if cal_open is not None else (d.weekday() < 5)
+                if is_open or ds in all_dates:
+                    todo.append(ds)
             d -= timedelta(days=1)
         log.info("回补上交所份额：%d 只 ETF，%s→%s，需补 %d 天...", len(sh_codes), start_date, trade_date, len(todo))
 
@@ -872,7 +879,33 @@ def _run_full_rescan_core(
     codes = [r["code"] for r in etfs]
     existing_by_code = store.get_existing_share_dates_by_code()
     old_prices, old_shares = store.get_series_for_codes(codes)
-    new_prices = collect_prices(etfs, beg=beg, cap_date=trade_date)
+    tdx_closes = {}
+    if C.TDX_DAILY_PACKAGE_ENABLED and any(
+        len(old_prices.get(r["code"], {})) >= C.MIN_DAILY_POINTS for r in etfs
+    ):
+        tdx_closes = S.fetch_tdx_daily_closes(trade_date)
+
+    tdx_etfs = [
+        r for r in etfs
+        if r["code"] in tdx_closes and len(old_prices.get(r["code"], {})) >= C.MIN_DAILY_POINTS
+    ]
+    tdx_code_set = {r["code"] for r in tdx_etfs}
+    rest_etfs = [r for r in etfs if r["code"] not in tdx_code_set]
+
+    new_prices = {}
+    for r in tdx_etfs:
+        close = tdx_closes[r["code"]]
+        r["close"] = close
+        r["nt_value"] = (r["nt_amount"] * close) if close else None
+        new_prices[r["code"]] = [[trade_date, close]]
+
+    if rest_etfs:
+        new_prices.update(collect_prices(rest_etfs, beg=beg, cap_date=trade_date))
+    if tdx_etfs and RUN is not None:
+        RUN["stats"]["price_from_tdx"] = len(tdx_etfs)
+        RUN["stats"]["price_ok"] = RUN["stats"].get("price_ok", 0) + len(tdx_etfs)
+        RUN["stats"]["price_total"] = len(etfs)
+
     new_shares = backfill_share_history(
         etfs, trade_date, start_date,
         existing_by_code=existing_by_code,
@@ -1158,7 +1191,33 @@ def execute_daily_sync(store, payload=None, task=None):
     old_prices, old_shares = store.get_series_for_codes(old_codes, since_date=lookback_75d)
     existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
 
-    new_prices = collect_prices(etfs, beg=beg, cap_date=trade_date)
+    tdx_closes = {}
+    if C.TDX_DAILY_PACKAGE_ENABLED and any(
+        len(old_prices.get(r["code"], {})) >= C.MIN_DAILY_POINTS for r in etfs
+    ):
+        tdx_closes = S.fetch_tdx_daily_closes(trade_date)
+
+    tdx_etfs = [
+        r for r in etfs
+        if r["code"] in tdx_closes and len(old_prices.get(r["code"], {})) >= C.MIN_DAILY_POINTS
+    ]
+    tdx_code_set = {r["code"] for r in tdx_etfs}
+    rest_etfs = [r for r in etfs if r["code"] not in tdx_code_set]
+
+    new_prices = {}
+    for r in tdx_etfs:
+        close = tdx_closes[r["code"]]
+        r["close"] = close
+        r["nt_value"] = (r["nt_amount"] * close) if close else None
+        new_prices[r["code"]] = [[trade_date, close]]
+
+    if rest_etfs:
+        new_prices.update(collect_prices(rest_etfs, beg=beg, cap_date=trade_date))
+    if tdx_etfs and RUN is not None:
+        RUN["stats"]["price_from_tdx"] = len(tdx_etfs)
+        RUN["stats"]["price_ok"] = RUN["stats"].get("price_ok", 0) + len(tdx_etfs)
+        RUN["stats"]["price_total"] = len(etfs)
+
     new_shares = backfill_share_history(
         etfs, trade_date, recent_start,
         existing_by_code=existing_by_code,

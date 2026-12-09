@@ -353,6 +353,7 @@ def test_sources_sse_circuit_breaker_and_weekend_skip(monkeypatch):
             return datetime(2026, 12, 1, 10, 0, 0, tzinfo=tz)  # Tuesday
 
     monkeypatch.setattr(S, "datetime", _MockDate)
+    monkeypatch.setattr(S, "fetch_trading_calendar", lambda y, m: None)
     monkeypatch.setattr(S, "fetch_sse_shares_with_status", fake_sse)
 
     td, data = S.fetch_sse_shares_latest(max_lookback=12)
