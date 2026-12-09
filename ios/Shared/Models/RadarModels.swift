@@ -361,6 +361,32 @@ public struct IndustryHolderPeriod: Codable, Sendable, Equatable, Hashable, Iden
 
 // MARK: - Collector Runs
 
+public struct CollectorStep: Codable, Sendable, Equatable, Identifiable {
+    public let key: String
+    public let title: String
+    public let status: String
+    public let at: String?
+    public let detail: String?
+
+    public var id: String { key }
+
+    public init(key: String, title: String, status: String, at: String? = nil, detail: String? = nil) {
+        self.key = key
+        self.title = title
+        self.status = status
+        self.at = at
+        self.detail = detail
+    }
+}
+
+public struct CollectorRunStats: Codable, Sendable, Equatable {
+    public let steps: [CollectorStep]?
+
+    public init(steps: [CollectorStep]? = nil) {
+        self.steps = steps
+    }
+}
+
 public struct CollectorRun: Codable, Sendable, Equatable, Identifiable {
     public let id: Int
     public let runAt: String
@@ -382,6 +408,7 @@ public struct CollectorRun: Codable, Sendable, Equatable, Identifiable {
     public let durationSec: Double?
     public let warningsJson: [String]
     public let errorsJson: [String]
+    public let statsJson: CollectorRunStats?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -404,6 +431,109 @@ public struct CollectorRun: Codable, Sendable, Equatable, Identifiable {
         case durationSec = "duration_sec"
         case warningsJson = "warnings_json"
         case errorsJson = "errors_json"
+        case statsJson = "stats_json"
+    }
+
+    public var isScheduled: Bool {
+        (triggerSource ?? "").lowercased() == "schedule"
+    }
+
+    public var isActive: Bool {
+        status == "pending" || status == "running"
+    }
+
+    public var displayTimeOnly: String {
+        let parts = runAtCn.split(separator: " ")
+        if parts.count >= 2 {
+            return String(parts[1])
+        }
+        return runAtCn
+    }
+
+    public var activeStepTitle: String? {
+        guard status == "running" else { return nil }
+        return statsJson?.steps?.first(where: { $0.status == "running" })?.title
+    }
+
+    /// 供竖向步骤条渲染的完整步骤列表（固定以「已入队」为第 1 步；旧日志自动兜底 3 步）。
+    public var resolvedSteps: [CollectorStep] {
+        let enqueueAt = Self.formatCNTime(fromISO: createdAt) ?? displayTimeOnly
+        let enqueueDetail: String = {
+            if isScheduled { return "定时调度自动入队" }
+            if status == "pending" { return "等待执行器领取" }
+            return "手动触发入队"
+        }()
+        let enqueueStep = CollectorStep(
+            key: "enqueued",
+            title: "已入队",
+            status: "done",
+            at: enqueueAt,
+            detail: enqueueDetail
+        )
+
+        if let reported = statsJson?.steps, !reported.isEmpty {
+            return [enqueueStep] + reported
+        }
+
+        // 旧历史日志或尚未心跳上报的 pending/running 任务：合成 3 步时间线
+        let startAt = Self.formatCNTime(fromISO: startedAt)
+        let finishAt = Self.formatCNTime(fromISO: finishedAt) ?? (isActive ? nil : displayTimeOnly)
+
+        let startStatus: String
+        let startDetail: String?
+        if status == "pending" {
+            startStatus = "pending"
+            startDetail = "排队等待 GitHub Actions 执行器"
+        } else if status == "running" {
+            startStatus = "running"
+            startDetail = "正在采集数据..."
+        } else {
+            startStatus = "done"
+            startDetail = nil
+        }
+
+        let finalStatus: String
+        let finalTitle: String
+        switch status {
+        case "ok":
+            finalStatus = "done"
+            finalTitle = "执行完成"
+        case "warning":
+            finalStatus = "warning"
+            finalTitle = "完成（含警告）"
+        case "error":
+            finalStatus = "error"
+            finalTitle = "执行失败"
+        case "cancelled":
+            finalStatus = "error"
+            finalTitle = "已取消"
+        default:
+            finalStatus = "pending"
+            finalTitle = "等待完成"
+        }
+
+        return [
+            enqueueStep,
+            CollectorStep(key: "running", title: "开始执行", status: startStatus, at: startAt, detail: startDetail),
+            CollectorStep(key: "finished", title: finalTitle, status: finalStatus, at: finishAt, detail: nil),
+        ]
+    }
+
+    private static func formatCNTime(fromISO raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let isoWithFrac = ISO8601DateFormatter()
+        isoWithFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoPlain = ISO8601DateFormatter()
+        isoPlain.formatOptions = [.withInternetDateTime]
+        guard let date = isoWithFrac.date(from: raw) ?? isoPlain.date(from: raw) else {
+            return nil
+        }
+        let fmt = DateFormatter()
+        fmt.calendar = Calendar(identifier: .gregorian)
+        fmt.locale = Locale(identifier: "zh_CN")
+        fmt.timeZone = TimeZone(secondsFromGMT: 8 * 3600)
+        fmt.dateFormat = "HH:mm:ss"
+        return fmt.string(from: date)
     }
 
     public var effectiveTaskType: String {

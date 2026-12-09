@@ -2,11 +2,9 @@ name: MeowTick 采集国家队 ETF 数据
 
 on:
   schedule:
-    # 4 个错峰槽位（北京时间 09:23 / 10:07 / 10:47 / 11:31），兼顾防风控重试与 Supabase 免费版全年保活
-    - cron: "23 1 * * *"
-    - cron: "7 2 * * *"
-    - cron: "47 2 * * *"
-    - cron: "31 3 * * *"
+    # 2 个错峰槽位（北京时间 00:07 / 03:07，避开 UTC 整点拥堵），兼顾防风控重试与深市份额补齐
+    - cron: "7 16 * * *"
+    - cron: "7 19 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -62,7 +60,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          STRICT: ${{ github.event.schedule == '31 3 * * *' && '--strict-source' || '' }}
+          STRICT: ${{ github.event.schedule == '7 19 * * *' && '--strict-source' || '' }}
         run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then
             python collector/task_runner.py enqueue --auto-schedule --trigger-source schedule $STRICT
@@ -89,7 +87,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           RUN_BUDGET_SEC: "1080"
-          STRICT: ${{ github.event.schedule == '31 3 * * *' && '--strict-source' || '' }}
+          STRICT: ${{ github.event.schedule == '7 19 * * *' && '--strict-source' || '' }}
         run: |
           python collector/task_runner.py run \
             --worker-id "gha-${{ github.run_id }}-${{ github.run_attempt }}" \

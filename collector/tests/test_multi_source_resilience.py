@@ -336,3 +336,183 @@ def test_szse_list_fallback_chain_1945_to_1000lf_and_em_push2delay(monkeypatch):
     assert "159915" in res2
     assert any("push2.eastmoney.com" in u for u in em_hosts_tried)
     assert any("push2delay.eastmoney.com" in u for u in em_hosts_tried)
+
+
+def test_manual_vs_scheduled_include_today_at_2330(monkeypatch):
+    S.reset_source_breakers()
+
+    class _MockNight:
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 30, 23, 30, 0, tzinfo=tz)  # 周一 23:30
+
+    monkeypatch.setattr(S, "datetime", _MockNight)
+    monkeypatch.setattr(S, "fetch_trading_calendar", lambda y, m: None)
+
+    probed_sched = []
+    monkeypatch.setattr(
+        S,
+        "fetch_sse_shares_with_status",
+        lambda ds: (probed_sched.append(ds), ({"510300": {"name": "300ETF", "share": 1e9}}, True, ""))[1],
+    )
+    td_sched, _ = S.fetch_sse_shares_latest(max_lookback=5, include_today=False)
+    assert td_sched == "2026-11-27"
+    assert probed_sched == ["2026-11-27"]
+
+    probed_manual = []
+    monkeypatch.setattr(
+        S,
+        "fetch_sse_shares_with_status",
+        lambda ds: (probed_manual.append(ds), ({"510300": {"name": "300ETF", "share": 1e9}}, True, ""))[1],
+    )
+    td_manual, _ = S.fetch_sse_shares_latest(max_lookback=5, include_today=True)
+    assert td_manual == "2026-11-30"
+    assert probed_manual == ["2026-11-30"]
+
+    assert collect._is_manual_trigger(task={"trigger_source": "workflow_dispatch"}) is True
+    assert collect._is_manual_trigger(task={"trigger_source": "edge_function"}) is True
+    assert collect._is_manual_trigger(task={"trigger_source": "manual"}) is True
+    assert collect._is_manual_trigger(task={"trigger_source": "cli"}) is True
+    assert collect._is_manual_trigger(task=None) is True
+    assert collect._is_manual_trigger(task={"trigger_source": "schedule"}) is False
+    assert collect._is_manual_trigger(task={"trigger_source": "auto_watch"}) is False
+    assert collect._is_manual_trigger(task={"trigger_source": "schedule"}, payload={"include_today": True}) is True
+
+
+def test_daily_sync_szse_share_gap_prevents_short_circuit(monkeypatch):
+    class _GapStore:
+        def __init__(self, sz_has_today=False):
+            self.sz_has_today = sz_has_today
+            self.snapshots = 0
+
+        def get_meta(self):
+            return {"trade_date": "2026-11-30", "report_date": "2025-12-31", "holder_periods": ["2025-12-31"]}
+
+        def get_etfs(self):
+            return [
+                {
+                    "code": "510300", "name": "300ETF", "exchange": "sh", "industry": "宽基",
+                    "total_share": 5.0e10, "report_share": 5.0e10, "close": 4.0,
+                    "nt_amount": 1.0e10, "nt_amount_prev": 1.0e10, "nt_ratio": 20.0, "nt_ratio_prev": 20.0,
+                    "nt_value": 4.0e10, "is_new": False, "report_date": "2025-12-31", "prev_report_date": "2025-06-30",
+                    "nt_holders_json": [{"name": "中央汇金", "group": "中央汇金", "amount": 1.0e10, "ratio": 20.0, "prev_ratio": 20.0, "is_new": False, "delta_ratio": 0.0}],
+                    "all_holders_json": [],
+                },
+                {
+                    "code": "159915", "name": "创业板ETF", "exchange": "sz", "industry": "宽基",
+                    "total_share": 2.0e10, "report_share": 2.0e10, "close": 2.1,
+                    "nt_amount": 0.5e10, "nt_amount_prev": 0.5e10, "nt_ratio": 25.0, "nt_ratio_prev": 25.0,
+                    "nt_value": 1.05e10, "is_new": False, "report_date": "2025-12-31", "prev_report_date": "2025-06-30",
+                    "nt_holders_json": [{"name": "中央汇金", "group": "中央汇金", "amount": 0.5e10, "ratio": 25.0, "prev_ratio": 25.0, "is_new": False, "delta_ratio": 0.0}],
+                    "all_holders_json": [],
+                },
+            ]
+
+        def get_series_for_codes(self, codes, since_date=None):
+            prices = {c: {"2026-11-27": 4.0, "2026-11-30": 4.1} for c in codes}
+            shares = {}
+            for c in codes:
+                if c == "159915" and not self.sz_has_today:
+                    shares[c] = {"2026-11-27": 2.0e10}
+                else:
+                    shares[c] = {"2026-11-27": 2.0e10, "2026-11-30": 2.1e10}
+            return prices, shares
+
+        def upsert_daily_series(self, rows):
+            pass
+
+        def upsert_industry_trends(self, rows):
+            pass
+
+        def get_industry_id_map(self):
+            return {"宽基": 0}
+
+        def sync_full_snapshot(self, meta_row, industry_rows, etf_rows):
+            self.snapshots += 1
+
+        def get_watch_etfs(self):
+            return []
+
+    monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-30", {"510300": {"name": "300ETF", "share": 5.1e10}}))
+    monkeypatch.setattr(collect, "collect_prices", lambda etfs, beg="0", cap_date=None: {r["code"]: [["2026-11-30", 4.1]] for r in etfs})
+
+    # 场景 1：00:07 跑完时深市 159915 仍缺 11-30 份额 -> 不短路，且状态记为 warning（让 03:07 槽位继续自动入队）
+    monkeypatch.setattr(
+        collect,
+        "backfill_share_history",
+        lambda etfs, td, sd, existing_by_code=None, prefetched_sse=None: {"510300": [["2026-11-30", 5.1e10]], "159915": []},
+    )
+    st1 = _GapStore(sz_has_today=False)
+    assert collect.execute_daily_sync(st1, payload={}, task={"id": 101, "trigger_source": "schedule"}) is True
+    assert st1.snapshots == 1
+    meta1 = collect.get_run_result()
+    assert meta1["status"] == "warning"
+    assert meta1["stats"]["szse_missing_trade_date"] == 1
+
+    # 场景 2：03:07 再次执行，深市 159915 份额已发布 -> 不短路，成功补齐并记为 ok
+    monkeypatch.setattr(
+        collect,
+        "backfill_share_history",
+        lambda etfs, td, sd, existing_by_code=None, prefetched_sse=None: {"510300": [["2026-11-30", 5.1e10]], "159915": [["2026-11-30", 2.1e10]]},
+    )
+    st2 = _GapStore(sz_has_today=False)
+    assert collect.execute_daily_sync(st2, payload={}, task={"id": 102, "trigger_source": "schedule"}) is True
+    assert st2.snapshots == 1
+    meta2 = collect.get_run_result()
+    assert meta2["status"] == "ok"
+    assert "szse_missing_trade_date" not in meta2["stats"]
+
+    # 场景 3：深市当日份额已齐全时 -> 正常短路
+    st3 = _GapStore(sz_has_today=True)
+    assert collect.execute_daily_sync(st3, payload={}, task={"id": 103, "trigger_source": "schedule"}) is True
+    assert st3.snapshots == 0
+    assert collect.get_run_result()["stats"]["already_latest"] is True
+
+
+def test_daily_sync_reports_steps_via_heartbeat(monkeypatch):
+    heartbeats = []
+
+    class _StepStore:
+        def get_meta(self):
+            return {"trade_date": "2026-11-27", "report_date": "2025-12-31", "holder_periods": ["2025-12-31"]}
+
+        def get_etfs(self):
+            return [{
+                "code": "510300", "name": "300ETF", "exchange": "sh", "industry": "宽基",
+                "total_share": 5.0e10, "report_share": 5.0e10, "close": 4.0,
+                "nt_amount": 1.0e10, "nt_amount_prev": 1.0e10, "nt_ratio": 20.0, "nt_ratio_prev": 20.0,
+                "nt_value": 4.0e10, "is_new": False, "report_date": "2025-12-31", "prev_report_date": "2025-06-30",
+                "nt_holders_json": [{"name": "中央汇金", "group": "中央汇金", "amount": 1.0e10, "ratio": 20.0, "prev_ratio": 20.0, "is_new": False, "delta_ratio": 0.0}],
+                "all_holders_json": [],
+            }]
+
+        def get_series_for_codes(self, codes, since_date=None):
+            return ({"510300": {"2026-11-27": 4.0}}, {"510300": {"2026-11-27": 5.0e10}})
+
+        def upsert_daily_series(self, rows):
+            pass
+
+        def upsert_industry_trends(self, rows):
+            pass
+
+        def get_industry_id_map(self):
+            return {"宽基": 0}
+
+        def sync_full_snapshot(self, meta_row, industry_rows, etf_rows):
+            pass
+
+        def get_watch_etfs(self):
+            return []
+
+        def heartbeat_task(self, task_id, worker_id=None, stats=None):
+            heartbeats.append((task_id, list((stats or {}).get("steps", []))))
+
+    monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-30", {"510300": {"name": "300ETF", "share": 5.1e10}}))
+    monkeypatch.setattr(collect, "collect_prices", lambda etfs, beg="0", cap_date=None: {"510300": [["2026-11-30", 4.1]]})
+    monkeypatch.setattr(collect, "backfill_share_history", lambda etfs, td, sd, existing_by_code=None, prefetched_sse=None: {"510300": [["2026-11-30", 5.1e10]]})
+
+    assert collect.execute_daily_sync(_StepStore(), payload={}, task={"id": 201, "trigger_source": "schedule"}) is True
+    assert len(heartbeats) >= 5
+    steps = collect.get_run_result()["stats"]["steps"]
+    assert [s["key"] for s in steps] == ["trade_date", "prices", "shares", "snapshot", "watch_pool"]
+    assert all(s["status"] == "done" for s in steps)

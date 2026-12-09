@@ -21,25 +21,78 @@ public enum SupabaseClientError: Error, LocalizedError, Sendable {
 }
 
 public actor SupabaseClient {
-    private let session: URLSession
+    private var session: URLSession
+    private let isInjectedSession: Bool
     private let configProvider: @Sendable () -> SupabaseConfig
+    private let retryDelaysMs: [UInt64]
     private let decoder: JSONDecoder
 
     public init(
         session: URLSession? = nil,
-        configProvider: @escaping @Sendable () -> SupabaseConfig = { SupabaseConfig.current() }
+        configProvider: @escaping @Sendable () -> SupabaseConfig = { SupabaseConfig.current() },
+        retryDelaysMs: [UInt64] = [300, 800]
     ) {
         if let session {
             self.session = session
+            self.isInjectedSession = true
         } else {
-            let cfg = URLSessionConfiguration.default
-            cfg.timeoutIntervalForRequest = 15
-            cfg.timeoutIntervalForResource = 30
-            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-            self.session = URLSession(configuration: cfg)
+            self.session = Self.makeSession()
+            self.isInjectedSession = false
         }
         self.configProvider = configProvider
+        self.retryDelaysMs = retryDelaysMs
         self.decoder = JSONDecoder()
+    }
+
+    public func resetConnectionPool() {
+        guard !isInjectedSession else { return }
+        session.finishTasksAndInvalidate()
+        session = Self.makeSession()
+    }
+
+    public static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
+    private static func makeSession() -> URLSession {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 35
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.waitsForConnectivity = true
+        cfg.httpShouldUsePipelining = false
+        return URLSession(configuration: cfg)
+    }
+
+    private static func isRetryableURLError(_ code: URLError.Code) -> Bool {
+        switch code {
+        case .networkConnectionLost,
+             .timedOut,
+             .cannotFindHost,
+             .cannotConnectToHost,
+             .dnsLookupFailed,
+             .notConnectedToInternet,
+             .secureConnectionFailed,
+             .badServerResponse,
+             .internationalRoamingOff,
+             .callIsActive,
+             .dataNotAllowed:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isRetryableStatusCode(_ statusCode: Int) -> Bool {
+        switch statusCode {
+        case 408, 429, 500, 502, 503, 504:
+            return true
+        default:
+            return false
+        }
     }
 
     public func probeMeta() async throws -> (probe: RadarMetaProbe, latencyMs: Int) {
@@ -130,12 +183,15 @@ public actor SupabaseClient {
         return try await fetchAllPages(path: "/rest/v1/v_industry_holder_periods", baseQuery: query)
     }
 
-    public func fetchCollectorRuns(limit: Int = 50) async throws -> [CollectorRun] {
-        let query = [
-            URLQueryItem(name: "select", value: "id,run_at,run_at_cn,mode,task_type,trigger_source,attempt_count,max_attempts,created_at,started_at,finished_at,status,trade_date,is_new_trading_day,num_nt_etfs,num_industries,report_rescan,duration_sec,warnings_json,errors_json"),
+    public func fetchCollectorRuns(limit: Int = 20, beforeId: Int? = nil) async throws -> [CollectorRun] {
+        var query = [
+            URLQueryItem(name: "select", value: "id,run_at,run_at_cn,mode,task_type,trigger_source,attempt_count,max_attempts,created_at,started_at,finished_at,status,trade_date,is_new_trading_day,num_nt_etfs,num_industries,report_rescan,duration_sec,warnings_json,errors_json,stats_json"),
             URLQueryItem(name: "order", value: "id.desc"),
             URLQueryItem(name: "limit", value: "\(limit)"),
         ]
+        if let beforeId {
+            query.append(URLQueryItem(name: "id", value: "lt.\(beforeId)"))
+        }
         let (rows, _): ([CollectorRun], Int) = try await request(
             path: "/rest/v1/collector_runs",
             method: "GET",
@@ -375,19 +431,49 @@ public actor SupabaseClient {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
 
-        let start = Date()
-        let (data, response) = try await session.data(for: req)
-        let latencyMs = max(1, Int(Date().timeIntervalSince(start) * 1000.0))
+        let maxAttempts = 1 + retryDelaysMs.count
+        for attempt in 0..<maxAttempts {
+            try Task.checkCancellation()
+            let start = Date()
+            do {
+                let (data, response) = try await session.data(for: req)
+                let latencyMs = max(1, Int(Date().timeIntervalSince(start) * 1000.0))
 
-        guard let http = response as? HTTPURLResponse else {
-            throw SupabaseClientError.emptyResponse
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            let msg = String(data: data.prefix(240), encoding: .utf8) ?? ""
-            throw SupabaseClientError.httpError(statusCode: http.statusCode, message: msg)
-        }
+                guard let http = response as? HTTPURLResponse else {
+                    throw SupabaseClientError.emptyResponse
+                }
+                if (200..<300).contains(http.statusCode) {
+                    let decoded = try decoder.decode(T.self, from: data)
+                    return (decoded, latencyMs)
+                }
 
-        let decoded = try decoder.decode(T.self, from: data)
-        return (decoded, latencyMs)
+                let msg = String(data: data.prefix(240), encoding: .utf8) ?? ""
+                let httpErr = SupabaseClientError.httpError(statusCode: http.statusCode, message: msg)
+                if Self.isRetryableStatusCode(http.statusCode), attempt < maxAttempts - 1 {
+                    let delayMs = retryDelaysMs[attempt]
+                    if delayMs > 0 {
+                        try await Task.sleep(for: .milliseconds(delayMs))
+                    }
+                    continue
+                }
+                throw httpErr
+            } catch {
+                if Self.isCancellation(error) {
+                    throw error
+                }
+                if let urlError = error as? URLError,
+                   Self.isRetryableURLError(urlError.code),
+                   attempt < maxAttempts - 1 {
+                    resetConnectionPool()
+                    let delayMs = retryDelaysMs[attempt]
+                    if delayMs > 0 {
+                        try await Task.sleep(for: .milliseconds(delayMs))
+                    }
+                    continue
+                }
+                throw error
+            }
+        }
+        throw SupabaseClientError.emptyResponse
     }
 }

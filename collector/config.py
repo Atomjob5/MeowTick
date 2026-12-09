@@ -97,6 +97,7 @@ TASK_PRIORITIES = {
 DEFAULT_MAX_ATTEMPTS = 3
 RETRY_DELAY_SEC = 600
 STALE_TASK_MINUTES = 35
+MANUAL_TRIGGER_SOURCES = frozenset({"workflow_dispatch", "edge_function", "manual", "cli"})
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

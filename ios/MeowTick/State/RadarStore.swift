@@ -78,6 +78,7 @@ public enum IndustryDeltaMetric: String, CaseIterable, Identifiable, Sendable {
 public final class RadarStore {
     public private(set) var snapshot: RadarSnapshot
     public private(set) var syncState: SyncState = .seedOnly
+    public private(set) var isRefreshing = false
     public private(set) var lastLatencyMs: Int?
     public private(set) var cacheBytes: Int64 = 0
     public private(set) var lastErrorMessage: String?
@@ -94,6 +95,8 @@ public final class RadarStore {
     private var industryTrendCache: [String: [IndustryDailyPoint]] = [:]
     private var holderPeriodsCache: [IndustryHolderPeriod] = []
     private var collectorRunsCache: [CollectorRun]?
+    private var activeRefreshTask: Task<Void, Never>?
+    private var activeRefreshIsFull = false
 
     private static let snapshotCacheKey = "radar_snapshot_v1"
 
@@ -108,6 +111,10 @@ public final class RadarStore {
         )
     }
 
+    public func resetConnection() async {
+        await client.resetConnectionPool()
+    }
+
     // MARK: - 3-Step Offline-First Boot & Refresh
 
     public func bootstrap() async {
@@ -120,6 +127,27 @@ public final class RadarStore {
     }
 
     public func refresh(forceFull: Bool = true) async {
+        if let existing = activeRefreshTask {
+            await existing.value
+            if !forceFull || activeRefreshIsFull {
+                return
+            }
+        }
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performRefresh(forceFull: forceFull)
+        }
+        activeRefreshTask = task
+        activeRefreshIsFull = forceFull
+        await task.value
+        if activeRefreshTask == task {
+            activeRefreshTask = nil
+            activeRefreshIsFull = false
+        }
+    }
+
+    private func performRefresh(forceFull: Bool) async {
         let cfg = SupabaseConfig.current()
         guard cfg.isConfigured else {
             syncState = await cache.exists(key: Self.snapshotCacheKey)
@@ -130,25 +158,30 @@ public final class RadarStore {
             return
         }
 
-        syncState = .syncing
+        isRefreshing = true
+        defer { isRefreshing = false }
+        if case .seedOnly = syncState {
+            syncState = .syncing
+        }
         lastErrorMessage = nil
 
         do {
-            // Step 2: Version probe
-            let (probe, probeMs) = try await client.probeMeta()
-            lastLatencyMs = probeMs
+            if !forceFull {
+                // Step 2: Version probe (skipped on manual forceFull refresh)
+                let (probe, probeMs) = try await client.probeMeta()
+                lastLatencyMs = probeMs
 
-            let currentMeta = snapshot.meta
-            let hasLocal = await cache.exists(key: Self.snapshotCacheKey)
-            let upToDate = !forceFull
-                && hasLocal
-                && currentMeta?.tradeDate == probe.tradeDate
-                && currentMeta?.generatedAtIso == probe.generatedAtIso
+                let currentMeta = snapshot.meta
+                let hasLocal = await cache.exists(key: Self.snapshotCacheKey)
+                let upToDate = hasLocal
+                    && currentMeta?.tradeDate == probe.tradeDate
+                    && currentMeta?.generatedAtIso == probe.generatedAtIso
 
-            if upToDate {
-                syncState = .live(latencyMs: probeMs)
-                cacheBytes = await cache.totalCacheBytes()
-                return
+                if upToDate {
+                    syncState = .live(latencyMs: probeMs)
+                    cacheBytes = await cache.totalCacheBytes()
+                    return
+                }
             }
 
             // Step 3: Fetch full lightweight snapshot (~30KB)
@@ -156,13 +189,39 @@ public final class RadarStore {
             self.snapshot = fresh
             self.lastLatencyMs = fullMs
             self.syncState = .live(latencyMs: fullMs)
+            etfSeriesCache.removeAll()
+            industryTrendCache.removeAll()
+            holderPeriodsCache.removeAll()
+            collectorRunsCache = nil
             try? await cache.save(fresh, key: Self.snapshotCacheKey)
             cacheBytes = await cache.totalCacheBytes()
         } catch {
-            lastErrorMessage = error.localizedDescription
-            syncState = .offlineCached(reason: error.localizedDescription)
+            if SupabaseClient.isCancellation(error) {
+                return
+            }
+            let msg = Self.friendlyErrorMessage(error)
+            lastErrorMessage = msg
+            syncState = .offlineCached(reason: msg)
             cacheBytes = await cache.totalCacheBytes()
         }
+    }
+
+    private static func friendlyErrorMessage(_ error: Error) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .networkConnectionLost:
+                return "连接已断开，请检查网络或代理后重试"
+            case .timedOut:
+                return "连接 Supabase 超时，请稍后重试"
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                return "无法连接 Supabase 服务器"
+            case .notConnectedToInternet:
+                return "当前无网络连接"
+            default:
+                return urlError.localizedDescription
+            }
+        }
+        return error.localizedDescription
     }
 
     public func clearDiskCache() async {
@@ -421,12 +480,34 @@ public final class RadarStore {
         if !force, let cached = collectorRunsCache, !cached.isEmpty {
             return cached
         }
-        if SupabaseConfig.current().isConfigured,
-           let runs = try? await client.fetchCollectorRuns(limit: 50), !runs.isEmpty {
-            collectorRunsCache = runs
-            return runs
+        let page = await loadCollectorRunsPage(limit: 20, beforeId: nil)
+        if !page.runs.isEmpty {
+            return page.runs
         }
         return collectorRunsCache ?? snapshot.recentRuns16
+    }
+
+    public func loadCollectorRunsPage(limit: Int = 20, beforeId: Int? = nil) async -> (runs: [CollectorRun], fromRemote: Bool) {
+        guard SupabaseConfig.current().isConfigured else {
+            if beforeId == nil {
+                return (collectorRunsCache ?? snapshot.recentRuns16, false)
+            }
+            return ([], false)
+        }
+        let task = Task { @MainActor [weak self] () -> [CollectorRun]? in
+            guard let self else { return nil }
+            return try? await self.client.fetchCollectorRuns(limit: limit, beforeId: beforeId)
+        }
+        if let rows = await task.value {
+            if beforeId == nil, !rows.isEmpty {
+                collectorRunsCache = rows
+            }
+            return (rows, true)
+        }
+        if beforeId == nil {
+            return (collectorRunsCache ?? snapshot.recentRuns16, false)
+        }
+        return ([], false)
     }
 
     // MARK: - Private Helpers
@@ -490,6 +571,7 @@ public final class WatchPoolStore {
 
     private var trendCache: [String: [IndustryDailyPoint]] = [:]
     private var etfSeriesCache: [String: [ETFDailyPoint]] = [:]
+    private var activeRefreshTask: Task<Void, Never>?
 
     private static let snapshotCacheKey = "watch_snapshot_v1"
 
@@ -506,6 +588,10 @@ public final class WatchPoolStore {
         hasAdminToken = !AdminTokenStore.load().isEmpty
     }
 
+    public func resetConnection() async {
+        await client.resetConnectionPool()
+    }
+
     public func bootstrap() async {
         syncAdminTokenState()
         if let cached = await cache.load(WatchPoolSnapshot.self, key: Self.snapshotCacheKey) {
@@ -515,6 +601,22 @@ public final class WatchPoolStore {
     }
 
     public func refresh() async {
+        if let existing = activeRefreshTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performRefresh()
+        }
+        activeRefreshTask = task
+        await task.value
+        if activeRefreshTask == task {
+            activeRefreshTask = nil
+        }
+    }
+
+    private func performRefresh() async {
         guard SupabaseConfig.current().isConfigured else {
             lastErrorMessage = nil
             return
@@ -527,9 +629,12 @@ public final class WatchPoolStore {
             lastLatencyMs = ms
             lastErrorMessage = nil
             trendCache.removeAll()
+            etfSeriesCache.removeAll()
             try? await cache.save(fresh, key: Self.snapshotCacheKey)
         } catch {
-            lastErrorMessage = error.localizedDescription
+            if !SupabaseClient.isCancellation(error) {
+                lastErrorMessage = error.localizedDescription
+            }
         }
     }
 

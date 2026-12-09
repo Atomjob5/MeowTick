@@ -475,10 +475,13 @@ def fetch_sse_shares(date_str: str) -> dict:
     return out
 
 
-def fetch_sse_shares_latest(max_lookback: int = 12):
-    """从昨天往回找最近一个有数据的交易日（优先查深交所官方日历跳过休市日 + 连续传输失败快速熔断）。"""
+def fetch_sse_shares_latest(max_lookback: int = 12, include_today: bool = False):
+    """往回找最近一个有数据的交易日（优先查深交所官方日历跳过休市日 + 连续传输失败快速熔断）。
+    include_today=True（手动触发）：从今天（T 日）起探测；
+    include_today=False（定时触发）：从昨天（T-1 日）起探测。"""
     consecutive_transport_errors = 0
-    for i in range(1, max_lookback + 1):
+    start_offset = 0 if include_today else 1
+    for i in range(start_offset, max_lookback + 1):
         d = datetime.now(_CN_TZ).date() - timedelta(days=i)
         ds = d.strftime("%Y-%m-%d")
         cal_open = is_trading_day(ds)
@@ -820,9 +823,9 @@ def fetch_szse_shares_history(code, start, end):
     return out
 
 
-def fetch_latest_trade_date_fallback() -> str | None:
-    """当 SSE 不可达时，通过深市基准 ETF 近 14 天份额序列反推最新 T+1 交易日。"""
-    end_d = datetime.now(_CN_TZ).date() - timedelta(days=1)
+def fetch_latest_trade_date_fallback(include_today: bool = False) -> str | None:
+    """当 SSE 不可达时，通过深市基准 ETF 近 14 天份额序列反推最新交易日。"""
+    end_d = datetime.now(_CN_TZ).date() - timedelta(days=0 if include_today else 1)
     start_d = end_d - timedelta(days=14)
     start_s = start_d.strftime("%Y-%m-%d")
     end_s = end_d.strftime("%Y-%m-%d")
