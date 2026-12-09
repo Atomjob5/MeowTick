@@ -12,7 +12,7 @@ struct IndustryDetailView: View {
 
     @State private var range: ChartRange = .threeMonths
     @State private var trendPoints: [IndustryDailyPoint] = []
-    @State private var selectedIndex: Int?
+    @State private var scrub = ChartScrubState()
     @State private var isLoading = false
 
     private var isWatchMode: Bool {
@@ -62,7 +62,7 @@ struct IndustryDetailView: View {
         }
         .task(id: "\(prefs.workspaceMode.rawValue)-\(range.rawValue)") {
             isLoading = true
-            selectedIndex = nil
+            scrub.clear()
             if isWatchMode {
                 trendPoints = await watchStore.loadIndustryDailyTrends(industry: industryName, range: range)
             } else {
@@ -113,8 +113,7 @@ struct IndustryDetailView: View {
                 let maxVal = (valid.map(\.shareYi).max() ?? 1) * 1.03
                 let indexed = Array(valid.enumerated())
                 let xTicks = ChartAxisHelper.alipayTicks(count: valid.count)
-                let activeIdx = selectedIndex.map { min(max($0, 0), valid.count - 1) }
-                let activePt = activeIdx.map { valid[$0] }
+                let interp: InterpolationMethod = valid.count > 120 ? .linear : .catmullRom
 
                 Chart(indexed, id: \.offset) { idx, pt in
                     AreaMark(
@@ -122,7 +121,7 @@ struct IndustryDetailView: View {
                         yStart: .value("基线", minVal),
                         yEnd: .value("份额", pt.shareYi)
                     )
-                    .interpolationMethod(.catmullRom)
+                    .interpolationMethod(interp)
                     .foregroundStyle(
                         LinearGradient(
                             colors: [lineColor.opacity(0.18), lineColor.opacity(0.0)],
@@ -135,30 +134,12 @@ struct IndustryDetailView: View {
                         x: .value("序号", idx),
                         y: .value("份额", pt.shareYi)
                     )
-                    .interpolationMethod(.catmullRom)
+                    .interpolationMethod(interp)
                     .lineStyle(StrokeStyle(lineWidth: 2.1, lineCap: .round))
                     .foregroundStyle(lineColor)
-
-                    if let activeIdx, let activePt, idx == activeIdx {
-                        RuleMark(x: .value("选中X", activeIdx))
-                            .foregroundStyle(lineColor.opacity(0.65))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        RuleMark(y: .value("选中Y", activePt.shareYi))
-                            .foregroundStyle(lineColor.opacity(0.65))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        PointMark(
-                            x: .value("序号", activeIdx),
-                            y: .value("份额", activePt.shareYi)
-                        )
-                        .symbolSize(56)
-                        .foregroundStyle(lineColor)
-                    }
                 }
                 .chartXScale(domain: 0...max(1, valid.count - 1))
                 .chartYScale(domain: minVal...max(maxVal, minVal + 0.1))
-                .sensoryFeedback(.selection, trigger: activeIdx)
                 .chartXAxis {
                     AxisMarks(values: xTicks) { value in
                         if let idx = value.as(Int.self), idx >= 0, idx < valid.count {
@@ -191,14 +172,18 @@ struct IndustryDetailView: View {
                 .chartOverlay { proxy in
                     ChartCrosshairOverlay(
                         proxy: proxy,
-                        selectedIndex: $selectedIndex,
-                        datesCount: valid.count,
-                        activeIndex: activeIdx,
-                        activeDateText: activePt.map { ChartAxisHelper.axisDateLabel($0.date) },
-                        activeYValue: activePt?.shareYi,
-                        activeYText: activePt.map { String(format: "%.1f亿", $0.shareYi) },
-                        accentColor: lineColor
-                    )
+                        scrub: scrub,
+                        datesCount: valid.count
+                    ) { idx, _ in
+                        guard idx >= 0, idx < valid.count else { return nil }
+                        let pt = valid[idx]
+                        return ChartCrosshairPoint(
+                            dateText: ChartAxisHelper.axisDateLabel(pt.date),
+                            yValue: pt.shareYi,
+                            yText: String(format: "%.1f亿", pt.shareYi),
+                            accentColor: lineColor
+                        )
+                    }
                 }
                 .frame(height: 172)
             }

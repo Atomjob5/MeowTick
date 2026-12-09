@@ -24,7 +24,7 @@ struct ETFDetailView: View {
     @State private var metric: ETFChartMetric = .share
     @State private var seriesPoints: [ETFDailyPoint] = []
     @State private var holders: [AllHolder] = []
-    @State private var selectedIndex: Int?
+    @State private var scrub = ChartScrubState()
     @State private var starToggleCount = 0
 
     private var isWatchMode: Bool {
@@ -82,7 +82,7 @@ struct ETFDetailView: View {
             }
         }
         .task(id: range) {
-            selectedIndex = nil
+            scrub.clear()
             if isWatchMode && watchStore.etf(code: code) != nil {
                 seriesPoints = await watchStore.loadETFDailySeries(code: code, range: range)
             } else {
@@ -174,9 +174,8 @@ struct ETFDetailView: View {
                 return (pt.tradeDate, px)
             }
         }
-        let activeIdx = selectedIndex.map { min(max($0, 0), max(0, points.count - 1)) }
-        let activePoint = activeIdx.flatMap { $0 < points.count ? points[$0] : nil }
         let lineColor = MeowTheme.accent(scheme, style: themeStyle)
+        let activeMetric = metric
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -191,6 +190,7 @@ struct ETFDetailView: View {
                         let active = metric == m
                         Button {
                             metric = m
+                            scrub.clear()
                         } label: {
                             Text(m.rawValue)
                                 .font(.system(size: 11.5, weight: active ? .semibold : .medium))
@@ -216,6 +216,7 @@ struct ETFDetailView: View {
                 let maxV = (points.map(\.value).max() ?? 1) * 1.03
                 let indexed = Array(points.enumerated())
                 let xTicks = ChartAxisHelper.alipayTicks(count: points.count)
+                let interp: InterpolationMethod = points.count > 120 ? .linear : .catmullRom
 
                 Chart(indexed, id: \.offset) { idx, pt in
                     AreaMark(
@@ -223,7 +224,7 @@ struct ETFDetailView: View {
                         yStart: .value("基线", minV),
                         yEnd: .value("数值", pt.value)
                     )
-                    .interpolationMethod(.catmullRom)
+                    .interpolationMethod(interp)
                     .foregroundStyle(
                         LinearGradient(
                             colors: [lineColor.opacity(0.16), lineColor.opacity(0.0)],
@@ -236,30 +237,12 @@ struct ETFDetailView: View {
                         x: .value("序号", idx),
                         y: .value("数值", pt.value)
                     )
-                    .interpolationMethod(.catmullRom)
+                    .interpolationMethod(interp)
                     .lineStyle(StrokeStyle(lineWidth: 2.1, lineCap: .round))
                     .foregroundStyle(lineColor)
-
-                    if let activeIdx, let activePoint, idx == activeIdx {
-                        RuleMark(x: .value("游标X", activeIdx))
-                            .foregroundStyle(lineColor.opacity(0.65))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        RuleMark(y: .value("游标Y", activePoint.value))
-                            .foregroundStyle(lineColor.opacity(0.65))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        PointMark(
-                            x: .value("序号", activeIdx),
-                            y: .value("数值", activePoint.value)
-                        )
-                        .symbolSize(56)
-                        .foregroundStyle(lineColor)
-                    }
                 }
                 .chartXScale(domain: 0...max(1, points.count - 1))
                 .chartYScale(domain: minV...max(maxV, minV + 0.05))
-                .sensoryFeedback(.selection, trigger: activeIdx)
                 .chartXAxis {
                     AxisMarks(values: xTicks) { value in
                         if let idx = value.as(Int.self), idx >= 0, idx < points.count {
@@ -282,7 +265,7 @@ struct ETFDetailView: View {
                             .foregroundStyle(MeowTheme.hairline(scheme))
                         AxisValueLabel {
                             if let v = value.as(Double.self) {
-                                Text(metric == .share ? String(format: "%.0f亿", v) : String(format: "%.2f", v))
+                                Text(activeMetric == .share ? String(format: "%.0f亿", v) : String(format: "%.2f", v))
                                     .meowNumeric(10, weight: .regular)
                                     .foregroundStyle(MeowTheme.ink3(scheme))
                             }
@@ -292,16 +275,20 @@ struct ETFDetailView: View {
                 .chartOverlay { proxy in
                     ChartCrosshairOverlay(
                         proxy: proxy,
-                        selectedIndex: $selectedIndex,
-                        datesCount: points.count,
-                        activeIndex: activeIdx,
-                        activeDateText: activePoint.map { ChartAxisHelper.axisDateLabel($0.date) },
-                        activeYValue: activePoint?.value,
-                        activeYText: activePoint.map {
-                            metric == .share ? String(format: "%.1f亿", $0.value) : String(format: "%.3f", $0.value)
-                        },
-                        accentColor: lineColor
-                    )
+                        scrub: scrub,
+                        datesCount: points.count
+                    ) { idx, _ in
+                        guard idx >= 0, idx < points.count else { return nil }
+                        let pt = points[idx]
+                        return ChartCrosshairPoint(
+                            dateText: ChartAxisHelper.axisDateLabel(pt.date),
+                            yValue: pt.value,
+                            yText: activeMetric == .share
+                                ? String(format: "%.1f亿", pt.value)
+                                : String(format: "%.3f", pt.value),
+                            accentColor: lineColor
+                        )
+                    }
                 }
                 .frame(height: 172)
             }

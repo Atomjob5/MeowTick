@@ -26,8 +26,8 @@
 		<string>com.apple.widgetkit-extension</string>
 	</dict>
 	<key>SUPABASE_ANON_KEY</key>
-	<string></string>
+	<string>sb_publishable_6XbKGPPRAOBHYxVRqKStCA_zvbS1DeX</string>
 	<key>SUPABASE_URL</key>
-	<string></string>
+	<string>https://czekdglukybbyskbqwmo.supabase.co</string>
 </dict>
 </plist>

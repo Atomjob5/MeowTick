@@ -94,7 +94,9 @@ struct RadarHomeView: View {
         .navigationBarHidden(true)
         .refreshable {
             if isWatchMode {
-                await watchStore.refresh()
+                async let w: Void = watchStore.refresh()
+                async let r: Void = store.refresh(forceFull: false)
+                _ = await (w, r)
             } else {
                 await store.refresh(forceFull: true)
             }
@@ -213,6 +215,23 @@ struct RadarHomeView: View {
                 .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                 .lineLimit(1)
             Spacer()
+            Button {
+                Task {
+                    await store.resetConnection()
+                    await store.refresh(forceFull: true)
+                }
+            } label: {
+                if store.isRefreshing {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Text("重试")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isRefreshing)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

@@ -111,4 +111,138 @@ struct MeowTickSharedTests {
         #expect(WatchHistoryRange.all.startDateString(referenceDate: ref) == "2016-01-01")
         #expect(WatchHistoryRange.custom.startDateString(customDate: early, referenceDate: ref) == "2016-01-01")
     }
+
+    @Test("SupabaseClient retries on networkConnectionLost (-1005) and succeeds")
+    func clientRetriesOnNetworkConnectionLost() async throws {
+        let host = "retry-1005.supabase.test"
+        let jsonData = Data("[{\"trade_date\":\"2026-12-01\",\"generated_at_iso\":\"2026-12-01T10:00:00+08:00\"}]".utf8)
+        MockURLProtocolState.shared.setHandler(forHost: host) { attempt in
+            if attempt == 0 {
+                return .failure(URLError(.networkConnectionLost))
+            }
+            return .success((200, jsonData))
+        }
+
+        let client = makeMockSupabaseClient(host: host)
+        let (probe, _) = try await client.probeMeta()
+        #expect(probe.tradeDate == "2026-12-01")
+        #expect(MockURLProtocolState.shared.callCount(forHost: host) == 2)
+    }
+
+    @Test("SupabaseClient retries on HTTP 503 and succeeds")
+    func clientRetriesOnHTTP503() async throws {
+        let host = "retry-503.supabase.test"
+        let jsonData = Data("[{\"trade_date\":\"2026-12-01\",\"generated_at_iso\":\"2026-12-01T10:00:00+08:00\"}]".utf8)
+        MockURLProtocolState.shared.setHandler(forHost: host) { attempt in
+            if attempt == 0 {
+                return .success((503, Data("Service Unavailable".utf8)))
+            }
+            return .success((200, jsonData))
+        }
+
+        let client = makeMockSupabaseClient(host: host)
+        let (probe, _) = try await client.probeMeta()
+        #expect(probe.tradeDate == "2026-12-01")
+        #expect(MockURLProtocolState.shared.callCount(forHost: host) == 2)
+    }
+
+    @Test("SupabaseClient does not retry on HTTP 401 or URLError.cancelled")
+    func clientDoesNotRetryOn401OrCancelled() async {
+        let host401 = "noretry-401.supabase.test"
+        MockURLProtocolState.shared.setHandler(forHost: host401) { _ in
+            .success((401, Data("Unauthorized".utf8)))
+        }
+        let client401 = makeMockSupabaseClient(host: host401)
+        do {
+            _ = try await client401.probeMeta()
+            Issue.record("Expected HTTP 401 error")
+        } catch let error as SupabaseClientError {
+            if case let .httpError(code, _) = error {
+                #expect(code == 401)
+            } else {
+                Issue.record("Unexpected SupabaseClientError: \(error)")
+            }
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect(MockURLProtocolState.shared.callCount(forHost: host401) == 1)
+
+        let hostCancel = "noretry-cancel.supabase.test"
+        MockURLProtocolState.shared.setHandler(forHost: hostCancel) { _ in
+            .failure(URLError(.cancelled))
+        }
+        let clientCancel = makeMockSupabaseClient(host: hostCancel)
+        do {
+            _ = try await clientCancel.probeMeta()
+            Issue.record("Expected URLError.cancelled")
+        } catch {
+            #expect(SupabaseClient.isCancellation(error))
+        }
+        #expect(MockURLProtocolState.shared.callCount(forHost: hostCancel) == 1)
+    }
+
+    private func makeMockSupabaseClient(host: String) -> SupabaseClient {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        let supaConfig = SupabaseConfig(urlString: "https://\(host)", anonKey: "test-anon-key")
+        return SupabaseClient(
+            session: session,
+            configProvider: { supaConfig },
+            retryDelaysMs: [0, 0]
+        )
+    }
+}
+
+private final class MockURLProtocolState: @unchecked Sendable {
+    static let shared = MockURLProtocolState()
+    private let lock = NSLock()
+    private var handlers: [String: @Sendable (Int) -> Result<(Int, Data), Error>] = [:]
+    private var counts: [String: Int] = [:]
+
+    func setHandler(forHost host: String, _ handler: @escaping @Sendable (Int) -> Result<(Int, Data), Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        handlers[host] = handler
+        counts[host] = 0
+    }
+
+    func nextResult(forHost host: String) -> Result<(Int, Data), Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        let idx = counts[host, default: 0]
+        counts[host] = idx + 1
+        return handlers[host]?(idx)
+    }
+
+    func callCount(forHost host: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return counts[host, default: 0]
+    }
+}
+
+private final class MockURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let host = request.url?.host ?? ""
+        guard let result = MockURLProtocolState.shared.nextResult(forHost: host) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        switch result {
+        case let .success((statusCode, data)):
+            let url = request.url ?? URL(string: "https://localhost")!
+            let resp = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        case let .failure(error):
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
 }

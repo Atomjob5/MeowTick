@@ -30,6 +30,13 @@ struct SettingsView: View {
         }
         .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .navigationBarHidden(true)
+        .refreshable {
+            await store.resetConnection()
+            await watchStore.resetConnection()
+            async let r: Void = store.refresh(forceFull: true)
+            async let w: Void = watchStore.refresh()
+            _ = await (r, w)
+        }
         .sheet(isPresented: $showSupabaseSheet) {
             SupabaseConfigSheet()
         }
@@ -212,6 +219,7 @@ struct SettingsView: View {
         let configured = SupabaseConfig.current().isConfigured
         let statusText: String = {
             if !configured { return "未配置 · 点击填入" }
+            if store.isRefreshing { return "连接测试中..." }
             switch store.syncState {
             case let .live(ms): return "\(ms)ms · 代理直连"
             case .syncing: return "连接测试中..."

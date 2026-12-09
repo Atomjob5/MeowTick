@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SupabaseConfigSheet: View {
     @Environment(RadarStore.self) private var store
+    @Environment(WatchPoolStore.self) private var watchStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -78,7 +79,11 @@ struct SupabaseConfigSheet: View {
 
         prefs.supabaseURL = urlInput
         prefs.supabaseAnonKey = keyInput
-        await store.refresh(forceFull: true)
+        await store.resetConnection()
+        await watchStore.resetConnection()
+        async let r: Void = store.refresh(forceFull: true)
+        async let w: Void = watchStore.refresh()
+        _ = await (r, w)
 
         switch store.syncState {
         case let .live(ms):

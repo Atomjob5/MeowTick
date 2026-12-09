@@ -1,5 +1,8 @@
 import SwiftUI
 import Charts
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Emil Kowalski 气囊按压反馈
 
@@ -617,9 +620,7 @@ public struct IndustrySelectionBar: View {
                         let selectedIdx = selectedIndustries.firstIndex(of: ind.industry)
                         let isSelected = selectedIdx != nil
                         Button {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                onToggle(ind.industry)
-                            }
+                            onToggle(ind.industry)
                         } label: {
                             HStack(spacing: 5) {
                                 if let idx = selectedIdx {
@@ -649,6 +650,7 @@ public struct IndustrySelectionBar: View {
                             )
                         }
                         .buttonStyle(AiryPressButtonStyle())
+                        .animation(.easeOut(duration: 0.16), value: isSelected)
                     }
                 }
                 .padding(.vertical, 2)
@@ -710,78 +712,113 @@ public struct ChartCoordPill: View {
     }
 }
 
+@MainActor
+@Observable
+public final class ChartScrubState {
+    public var selectedIndex: Int?
+    public var focusedSeries: String?
+    public var isScrubbing: Bool = false
+
+    public init() {}
+
+    public func clear() {
+        selectedIndex = nil
+        focusedSeries = nil
+        isScrubbing = false
+    }
+}
+
+public struct ChartCrosshairPoint {
+    public let dateText: String
+    public let yValue: Double
+    public let yText: String
+    public let accentColor: Color
+
+    public init(dateText: String, yValue: Double, yText: String, accentColor: Color) {
+        self.dateText = dateText
+        self.yValue = yValue
+        self.yText = yText
+        self.accentColor = accentColor
+    }
+}
+
 public struct ChartCrosshairOverlay: View {
     let proxy: ChartProxy
-    @Binding var selectedIndex: Int?
+    let scrub: ChartScrubState
     let datesCount: Int
-    let activeIndex: Int?
-    let activeDateText: String?
-    let activeYValue: Double?
-    let activeYText: String?
-    let accentColor: Color
+    let pointProvider: (Int, String?) -> ChartCrosshairPoint?
     var onTouchLocation: ((CGPoint, CGRect, ChartProxy, Int) -> Void)? = nil
 
     public init(
         proxy: ChartProxy,
-        selectedIndex: Binding<Int?>,
+        scrub: ChartScrubState,
         datesCount: Int,
-        activeIndex: Int?,
-        activeDateText: String?,
-        activeYValue: Double?,
-        activeYText: String?,
-        accentColor: Color,
+        pointProvider: @escaping (Int, String?) -> ChartCrosshairPoint?,
         onTouchLocation: ((CGPoint, CGRect, ChartProxy, Int) -> Void)? = nil
     ) {
         self.proxy = proxy
-        self._selectedIndex = selectedIndex
+        self.scrub = scrub
         self.datesCount = datesCount
-        self.activeIndex = activeIndex
-        self.activeDateText = activeDateText
-        self.activeYValue = activeYValue
-        self.activeYText = activeYText
-        self.accentColor = accentColor
+        self.pointProvider = pointProvider
         self.onTouchLocation = onTouchLocation
     }
 
     public var body: some View {
         GeometryReader { geo in
             let plotRect: CGRect? = proxy.plotFrame.map { geo[$0] }
+            let activeIdx: Int? = scrub.selectedIndex.flatMap { idx in
+                guard datesCount > 0 else { return nil }
+                return min(max(idx, 0), datesCount - 1)
+            }
+            let activePoint: ChartCrosshairPoint? = activeIdx.flatMap { idx in
+                pointProvider(idx, scrub.focusedSeries)
+            }
 
             ZStack(alignment: .topLeading) {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .gesture(
-                        SpatialTapGesture()
-                            .onEnded { value in
-                                guard let rect = plotRect, datesCount > 0 else { return }
-                                handleTap(at: value.location, in: rect)
-                            }
-                    )
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 8)
-                            .onChanged { value in
-                                guard let rect = plotRect, datesCount > 0 else { return }
-                                guard abs(value.translation.width) > abs(value.translation.height) * 1.1 else { return }
-                                updateIndex(at: value.location, in: rect)
-                            }
-                    )
+                touchCaptureLayer(plotRect: plotRect)
 
                 if let rect = plotRect,
-                   let idx = activeIndex,
-                   let dateText = activeDateText,
-                   let yVal = activeYValue,
-                   let yText = activeYText,
+                   datesCount > 0,
+                   let idx = activeIdx,
+                   let pt = activePoint,
                    let px = proxy.position(forX: idx),
-                   let py = proxy.position(forY: yVal) {
-                    let pillY = min(max(rect.minY + py, rect.minY + 12), rect.maxY - 12)
-                    let pillX = min(max(rect.minX + px, rect.minX + 40), rect.maxX - 40)
+                   let py = proxy.position(forY: pt.yValue) {
+                    let clampedX = min(max(rect.minX + px, rect.minX), rect.maxX)
+                    let clampedY = min(max(rect.minY + py, rect.minY), rect.maxY)
+
+                    Path { p in
+                        p.move(to: CGPoint(x: clampedX, y: rect.minY))
+                        p.addLine(to: CGPoint(x: clampedX, y: rect.maxY))
+                    }
+                    .stroke(pt.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .allowsHitTesting(false)
+
+                    Path { p in
+                        p.move(to: CGPoint(x: rect.minX, y: clampedY))
+                        p.addLine(to: CGPoint(x: rect.maxX, y: clampedY))
+                    }
+                    .stroke(pt.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .allowsHitTesting(false)
+
+                    Circle()
+                        .fill(pt.accentColor)
+                        .frame(width: 9, height: 9)
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white.opacity(0.92), lineWidth: 1.5)
+                        )
+                        .position(x: clampedX, y: clampedY)
+                        .allowsHitTesting(false)
+
+                    let pillY = min(max(clampedY, rect.minY + 12), rect.maxY - 12)
+                    let pillX = min(max(clampedX, rect.minX + 40), rect.maxX - 40)
                     let yBadgeX = max(24, rect.minX * 0.48)
 
-                    ChartCoordPill(text: yText, accent: accentColor)
+                    ChartCoordPill(text: pt.yText, accent: pt.accentColor)
                         .position(x: yBadgeX, y: pillY)
                         .allowsHitTesting(false)
 
-                    ChartCoordPill(text: dateText, accent: accentColor)
+                    ChartCoordPill(text: pt.dateText, accent: pt.accentColor)
                         .position(x: pillX, y: rect.maxY + 11)
                         .allowsHitTesting(false)
                 }
@@ -789,29 +826,270 @@ public struct ChartCrosshairOverlay: View {
         }
     }
 
-    private func clampIndex(for location: CGPoint, in rect: CGRect) -> Int? {
+    @ViewBuilder
+    private func touchCaptureLayer(plotRect: CGRect?) -> some View {
+        #if canImport(UIKit)
+        ChartTouchCaptureView(
+            plotRect: plotRect,
+            datesCount: datesCount,
+            hasSelection: scrub.selectedIndex != nil,
+            onTap: { location in
+                guard let rect = plotRect else { return nil }
+                return handleTap(at: location, in: rect)
+            },
+            onScrubChanged: { location in
+                guard let rect = plotRect else { return nil }
+                scrub.isScrubbing = true
+                return updateIndex(at: location, in: rect)
+            },
+            onScrubEnded: {
+                scrub.isScrubbing = false
+            }
+        )
+        #else
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(
+                SpatialTapGesture()
+                    .onEnded { value in
+                        guard let rect = plotRect, datesCount > 0 else { return }
+                        _ = handleTap(at: value.location, in: rect)
+                    }
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { value in
+                        guard let rect = plotRect, datesCount > 0 else { return }
+                        let bias = scrub.selectedIndex != nil ? 0.55 : 0.9
+                        guard abs(value.translation.width) >= abs(value.translation.height) * bias else { return }
+                        scrub.isScrubbing = true
+                        _ = updateIndex(at: value.location, in: rect)
+                    }
+                    .onEnded { _ in
+                        scrub.isScrubbing = false
+                    }
+            )
+        #endif
+    }
+
+    private static func clampIndex(for location: CGPoint, in rect: CGRect, datesCount: Int) -> Int {
+        guard datesCount > 1, rect.width > 0 else { return 0 }
         let localX = min(max(location.x - rect.minX, 0), rect.width)
-        guard let rawIdx = proxy.value(atX: localX, as: Int.self) else { return nil }
-        return min(max(rawIdx, 0), max(0, datesCount - 1))
+        let ratio = localX / rect.width
+        let idx = Int((ratio * CGFloat(datesCount - 1)).rounded())
+        return min(max(idx, 0), datesCount - 1)
     }
 
-    private func handleTap(at location: CGPoint, in rect: CGRect) {
-        guard rect.contains(location), let idx = clampIndex(for: location, in: rect) else {
-            selectedIndex = nil
-            return
+    @discardableResult
+    private func handleTap(at location: CGPoint, in rect: CGRect) -> Int? {
+        guard datesCount > 0, rect.insetBy(dx: -8, dy: -6).contains(location) else {
+            scrub.clear()
+            return nil
         }
-        let tolerance = max(1, datesCount / 45)
-        if let curr = selectedIndex, abs(curr - idx) <= tolerance, onTouchLocation == nil {
-            selectedIndex = nil
-            return
+        let idx = Self.clampIndex(for: location, in: rect, datesCount: datesCount)
+        if let curr = scrub.selectedIndex,
+           onTouchLocation == nil,
+           let currX = proxy.position(forX: curr) {
+            let currScreenX = rect.minX + currX
+            if abs(currScreenX - location.x) <= 12 {
+                scrub.clear()
+                return nil
+            }
         }
-        selectedIndex = idx
+        scrub.selectedIndex = idx
         onTouchLocation?(location, rect, proxy, idx)
+        return idx
     }
 
-    private func updateIndex(at location: CGPoint, in rect: CGRect) {
-        guard let idx = clampIndex(for: location, in: rect) else { return }
-        selectedIndex = idx
+    @discardableResult
+    private func updateIndex(at location: CGPoint, in rect: CGRect) -> Int? {
+        guard datesCount > 0 else { return nil }
+        let idx = Self.clampIndex(for: location, in: rect, datesCount: datesCount)
+        if scrub.selectedIndex != idx {
+            scrub.selectedIndex = idx
+        }
         onTouchLocation?(location, rect, proxy, idx)
+        return idx
     }
 }
+
+#if canImport(UIKit)
+private struct ChartTouchCaptureView: UIViewRepresentable {
+    let plotRect: CGRect?
+    let datesCount: Int
+    let hasSelection: Bool
+    let onTap: (CGPoint) -> Int?
+    let onScrubChanged: (CGPoint) -> Int?
+    let onScrubEnded: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = false
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.numberOfTapsRequired = 1
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delegate = context.coordinator
+
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.14
+        longPress.allowableMovement = 14
+        longPress.cancelsTouchesInView = true
+        longPress.delegate = context.coordinator
+
+        view.addGestureRecognizer(tap)
+        view.addGestureRecognizer(pan)
+        view.addGestureRecognizer(longPress)
+
+        context.coordinator.tapRecognizer = tap
+        context.coordinator.panRecognizer = pan
+        context.coordinator.longPressRecognizer = longPress
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: ChartTouchCaptureView
+        weak var tapRecognizer: UITapGestureRecognizer?
+        weak var panRecognizer: UIPanGestureRecognizer?
+        weak var longPressRecognizer: UILongPressGestureRecognizer?
+
+        private let feedbackGenerator = UISelectionFeedbackGenerator()
+        private var lastFeedbackAt: CFTimeInterval = 0
+        private var lastFeedbackIndex: Int?
+
+        init(parent: ChartTouchCaptureView) {
+            self.parent = parent
+        }
+
+        private func triggerFeedbackIfChanged(index: Int?) {
+            guard let idx = index, lastFeedbackIndex != idx else { return }
+            lastFeedbackIndex = idx
+            let now = CACurrentMediaTime()
+            guard now - lastFeedbackAt >= 0.045 else { return }
+            lastFeedbackAt = now
+            feedbackGenerator.selectionChanged()
+            feedbackGenerator.prepare()
+        }
+
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, let view = recognizer.view else { return }
+            let loc = recognizer.location(in: view)
+            feedbackGenerator.prepare()
+            let idx = parent.onTap(loc)
+            if idx != nil {
+                triggerFeedbackIfChanged(index: idx)
+            } else {
+                lastFeedbackIndex = nil
+            }
+        }
+
+        @objc func handlePan(_ recognizer: UIPanGestureRecognizer) {
+            guard let view = recognizer.view else { return }
+            let loc = recognizer.location(in: view)
+            switch recognizer.state {
+            case .began:
+                feedbackGenerator.prepare()
+                let idx = parent.onScrubChanged(loc)
+                triggerFeedbackIfChanged(index: idx)
+            case .changed:
+                let idx = parent.onScrubChanged(loc)
+                triggerFeedbackIfChanged(index: idx)
+            case .ended, .cancelled, .failed:
+                parent.onScrubEnded()
+            default:
+                break
+            }
+        }
+
+        @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            guard let view = recognizer.view else { return }
+            let loc = recognizer.location(in: view)
+            switch recognizer.state {
+            case .began:
+                feedbackGenerator.prepare()
+                let idx = parent.onScrubChanged(loc)
+                triggerFeedbackIfChanged(index: idx)
+            case .changed:
+                let idx = parent.onScrubChanged(loc)
+                triggerFeedbackIfChanged(index: idx)
+            case .ended, .cancelled, .failed:
+                parent.onScrubEnded()
+            default:
+                break
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard parent.datesCount > 0, let view = gestureRecognizer.view else { return false }
+            let loc = gestureRecognizer.location(in: view)
+
+            if gestureRecognizer === panRecognizer, let pan = gestureRecognizer as? UIPanGestureRecognizer {
+                if longPressRecognizer?.state == .began || longPressRecognizer?.state == .changed {
+                    return false
+                }
+                if loc.x < 16 {
+                    return false
+                }
+                if let rect = parent.plotRect, !rect.insetBy(dx: -12, dy: -8).contains(loc) {
+                    return false
+                }
+                let vel = pan.velocity(in: view)
+                let tr = pan.translation(in: view)
+                let dx = (abs(vel.x) > 1 || abs(vel.y) > 1) ? abs(vel.x) : abs(tr.x)
+                let dy = (abs(vel.x) > 1 || abs(vel.y) > 1) ? abs(vel.y) : abs(tr.y)
+                let ratio = parent.hasSelection ? 0.55 : 0.9
+                return dx >= dy * ratio
+            }
+
+            if gestureRecognizer === longPressRecognizer {
+                if loc.x < 16 {
+                    return false
+                }
+                if let rect = parent.plotRect, !rect.insetBy(dx: -8, dy: -4).contains(loc) {
+                    return false
+                }
+                return true
+            }
+
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            if gestureRecognizer === panRecognizer {
+                if otherGestureRecognizer is UIScreenEdgePanGestureRecognizer {
+                    return false
+                }
+                if otherGestureRecognizer.view is UIScrollView {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+}
+#endif
