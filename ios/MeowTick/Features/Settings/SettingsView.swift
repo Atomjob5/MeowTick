@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(DeepLinkRouter.self) private var router
     @Environment(\.colorScheme) private var scheme
@@ -20,7 +20,7 @@ struct SettingsView: View {
                     .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
 
                 syncHealthSection
-                watchPoolMaintenanceSection
+                marketMaintenanceSection
                 dataServiceSection
                 appearanceSection
             }
@@ -32,10 +32,10 @@ struct SettingsView: View {
         .navigationBarHidden(true)
         .refreshable {
             await store.resetConnection()
-            await watchStore.resetConnection()
+            await marketStore.resetConnection()
             async let r: Void = store.refresh(forceFull: true)
-            async let w: Void = watchStore.refresh()
-            _ = await (r, w)
+            async let m: Void = marketStore.refresh()
+            _ = await (r, m)
         }
         .sheet(isPresented: $showSupabaseSheet) {
             SupabaseConfigSheet()
@@ -130,13 +130,14 @@ struct SettingsView: View {
         }
     }
 
-    private var watchPoolMaintenanceSection: some View {
-        let unlocked = watchStore.hasAdminToken
+    private var marketMaintenanceSection: some View {
+        let unlocked = marketStore.hasAdminToken
         let tokenDot = unlocked ? MeowTheme.pine(scheme) : MeowTheme.malt(scheme)
         let tokenText = unlocked ? "已解锁 · Keychain" : "未解锁 · 点击验证"
+        let excludedCount = marketStore.snapshot.meta?.excludedCount ?? marketStore.excludedETFs.count
 
         return VStack(alignment: .leading, spacing: 9) {
-            Text("ETF 关注维护")
+            Text("ETF 市场维护")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
 
@@ -166,14 +167,14 @@ struct SettingsView: View {
                 Divider().overlay(MeowTheme.hairline(scheme, style: themeStyle)).padding(.horizontal, 15)
 
                 Button {
-                    router.settingsPath.append(RadarRoute.watchIndustriesManage)
+                    router.settingsPath.append(RadarRoute.marketIndustriesManage)
                 } label: {
                     HStack {
-                        Text("行业维护")
+                        Text("行业分类管理")
                             .font(.system(size: 14.5))
                             .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                         Spacer()
-                        Text("\(watchStore.snapshot.industries.count) 个行业")
+                        Text("\(marketStore.snapshot.industries.count) 个行业")
                             .meowNumeric(12.5, weight: .medium)
                             .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                         Image(systemName: "chevron.right")
@@ -190,14 +191,14 @@ struct SettingsView: View {
                 Divider().overlay(MeowTheme.hairline(scheme, style: themeStyle)).padding(.horizontal, 15)
 
                 Button {
-                    router.settingsPath.append(RadarRoute.watchETFsManage)
+                    router.settingsPath.append(RadarRoute.marketExcludedETFs)
                 } label: {
                     HStack {
-                        Text("ETF 维护")
+                        Text("已排除 ETF")
                             .font(.system(size: 14.5))
                             .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                         Spacer()
-                        Text("\(watchStore.snapshot.etfs.count) 只标的")
+                        Text("\(excludedCount) 只")
                             .meowNumeric(12.5, weight: .medium)
                             .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                         Image(systemName: "chevron.right")
@@ -212,6 +213,11 @@ struct SettingsView: View {
                 .buttonStyle(AiryPressButtonStyle())
             }
             .airyCard(cornerRadius: 22)
+
+            Text("全市场 ETF 每日盘后自动同步（已剔除货币与债券 ETF）。解锁维护口令后，可在行业/ETF 详情页右上角「...」菜单中回补更多历史数据、纠偏行业分类或排除标的。")
+                .font(.system(size: 11))
+                .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                .padding(.horizontal, 4)
         }
     }
 
@@ -360,7 +366,7 @@ struct SettingsView: View {
 // MARK: - 维护口令验证弹层
 
 struct AdminTokenSheet: View {
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
@@ -379,7 +385,7 @@ struct AdminTokenSheet: View {
                 } header: {
                     Text("管理口令")
                 } footer: {
-                    Text("口令仅保存于本机 iOS Keychain，用于鉴权写入 Supabase `watch-pool` Edge Function。")
+                    Text("口令仅保存于本机 iOS Keychain，用于鉴权调用 Supabase `market-admin` Edge Function。")
                 }
 
                 if let errorText {
@@ -409,10 +415,10 @@ struct AdminTokenSheet: View {
                     .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                 }
 
-                if watchStore.hasAdminToken {
+                if marketStore.hasAdminToken {
                     Section {
                         Button(role: .destructive) {
-                            watchStore.clearAdminToken()
+                            marketStore.clearAdminToken()
                             dismiss()
                         } label: {
                             HStack {
@@ -439,7 +445,7 @@ struct AdminTokenSheet: View {
         errorText = nil
         defer { isVerifying = false }
         do {
-            try await watchStore.verifyAndSaveToken(tokenInput)
+            try await marketStore.verifyAndSaveToken(tokenInput)
             dismiss()
         } catch {
             errorText = error.localizedDescription
@@ -447,135 +453,132 @@ struct AdminTokenSheet: View {
     }
 }
 
-// MARK: - 行业维护页（单笔增删改 + 拖拽排序 + 国家队批量导入）
+// MARK: - 行业分类管理页（新增 / 重命名 / 排序 / 迁移删除）
 
-struct WatchIndustryManageView: View {
-    @Environment(WatchPoolStore.self) private var watchStore
-    @Environment(RadarStore.self) private var radarStore
+struct MarketIndustryManageView: View {
+    @Environment(MarketStore.self) private var marketStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
 
     @State private var showCreateSheet = false
-    @State private var showImportSheet = false
     @State private var showTokenSheet = false
-    @State private var renameTarget: WatchIndustryItem?
-    @State private var migrateTarget: WatchIndustryItem?
+    @State private var renameTarget: MarketIndustryItem?
+    @State private var migrateTarget: MarketIndustryItem?
     @State private var errorMessage: String?
 
     var body: some View {
         List {
-            if !watchStore.hasAdminToken {
+            if !marketStore.hasAdminToken {
                 Section {
-                    HStack(spacing: 10) {
-                        Image(systemName: "lock.shield")
-                            .foregroundStyle(MeowTheme.malt(scheme))
-                        Text("需先解锁维护口令才能提交修改")
-                            .font(.system(size: 13))
-                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-                        Spacer()
-                        Button("解锁") {
-                            showTokenSheet = true
-                        }
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                    }
-                }
-                .listRowBackground(MeowTheme.maltBg(scheme))
-            }
-
-            Section {
-                if watchStore.snapshot.industries.isEmpty {
-                    Text("暂无关注行业，请点击右上角「+」新增或从国家队导入。")
-                        .font(.system(size: 13))
-                        .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
-                        .listRowBackground(MeowTheme.bgSurface(scheme, style: themeStyle))
-                } else {
-                    ForEach(watchStore.snapshot.industries) { ind in
-                        Button {
-                            renameTarget = ind
-                        } label: {
-                            HStack {
-                                IndustryIconBadge(industry: ind.industry, size: 32)
-                                Text(ind.industry)
-                                    .font(.system(size: 15, weight: .medium))
+                    Button {
+                        showTokenSheet = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "lock.fill")
+                                .foregroundStyle(MeowTheme.malt(scheme))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("维护口令未解锁")
+                                    .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
-                                Spacer()
-                                Text("\(ind.numEtfs) 只标的")
-                                    .meowNumeric(12.5, weight: .medium)
+                                Text("点击验证口令后即可新增、重命名或调整行业分类")
+                                    .font(.system(size: 12))
                                     .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                             }
                         }
-                        .listRowBackground(MeowTheme.bgSurface(scheme, style: themeStyle))
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                handleDeleteTap(ind)
+                    }
+                }
+            }
+
+            Section {
+                if marketStore.snapshot.industries.isEmpty {
+                    Text("暂无市场行业，待首次全市场同步完成后自动生成")
+                        .font(.system(size: 13))
+                        .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                        .padding(.vertical, 8)
+                } else {
+                    ForEach(marketStore.snapshot.industries) { ind in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(ind.industry)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+                                Text("\(ind.numEtfs) 只 ETF · 规模 \(CNFormatter.formatYuan(ind.marketValue))")
+                                    .meowNumeric(12, weight: .medium)
+                                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                            }
+                            Spacer()
+                            Button {
+                                renameTarget = ind
                             } label: {
-                                Label("删除", systemImage: "trash")
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                                    .padding(6)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!marketStore.hasAdminToken)
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if marketStore.hasAdminToken {
+                                Button(role: .destructive) {
+                                    handleDeleteTap(ind)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
                             }
                         }
                     }
                     .onMove(perform: handleMove)
                 }
+            } header: {
+                Text("全部市场行业（长按可拖拽排序）")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
-        .navigationTitle("行业维护")
+        .navigationTitle("行业分类管理")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        showCreateSheet = true
-                    } label: {
-                        Label("新增行业", systemImage: "plus.circle")
-                    }
-                    Button {
-                        showImportSheet = true
-                    } label: {
-                        Label("从国家队导入", systemImage: "square.and.arrow.down")
-                    }
+                Button {
+                    showCreateSheet = true
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                 }
-                .accessibilityLabel("新增或导入行业")
+                .disabled(!marketStore.hasAdminToken)
             }
         }
         .refreshable {
-            await watchStore.refresh()
+            await marketStore.refresh()
         }
         .sheet(isPresented: $showTokenSheet) {
             AdminTokenSheet()
         }
         .sheet(isPresented: $showCreateSheet) {
-            EditWatchIndustrySheet(existing: nil)
+            EditMarketIndustrySheet(existing: nil)
         }
         .sheet(item: $renameTarget) { target in
-            EditWatchIndustrySheet(existing: target)
+            EditMarketIndustrySheet(existing: target)
         }
-        .sheet(isPresented: $showImportSheet) {
-            ImportNTIndustriesSheet()
+        .sheet(item: $migrateTarget) { target in
+            MigrateMarketIndustrySheet(sourceIndustry: target)
         }
-        .sheet(item: $migrateTarget) { source in
-            MigrateDeleteIndustrySheet(sourceIndustry: source)
-        }
-        .alert("操作失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert("操作失败", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
             Button("确定", role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
         }
     }
 
-    private func handleDeleteTap(_ ind: WatchIndustryItem) {
+    private func handleDeleteTap(_ ind: MarketIndustryItem) {
         if ind.numEtfs > 0 {
             migrateTarget = ind
         } else {
             Task {
                 do {
-                    try await watchStore.deleteIndustry(ind.industry)
+                    try await marketStore.deleteIndustry(ind.industry)
                 } catch {
                     errorMessage = error.localizedDescription
                 }
@@ -584,11 +587,12 @@ struct WatchIndustryManageView: View {
     }
 
     private func handleMove(from source: IndexSet, to destination: Int) {
-        var names = watchStore.snapshot.industries.map(\.industry)
+        guard marketStore.hasAdminToken else { return }
+        var names = marketStore.snapshot.industries.map(\.industry)
         names.move(fromOffsets: source, toOffset: destination)
         Task {
             do {
-                try await watchStore.reorderIndustries(names)
+                try await marketStore.reorderIndustries(names)
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -596,149 +600,33 @@ struct WatchIndustryManageView: View {
     }
 }
 
-private struct EditWatchIndustrySheet: View {
-    @Environment(WatchPoolStore.self) private var watchStore
-    @Environment(RadarStore.self) private var radarStore
+private struct EditMarketIndustrySheet: View {
+    @Environment(MarketStore.self) private var marketStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
 
-    let existing: WatchIndustryItem?
-    @State private var name = ""
+    let existing: MarketIndustryItem?
+    @State private var nameInput = ""
     @State private var isSaving = false
     @State private var errorText: String?
-
-    private var existingNames: Set<String> {
-        Set(watchStore.snapshot.industries.map(\.industry))
-    }
-
-    private var trimmedName: String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var searchResults: [ETFIndustryCatalog.Entry] {
-        ETFIndustryCatalog.search(
-            query: name,
-            extraIndustries: radarStore.snapshot.industries.map(\.industry)
-        )
-    }
-
-    private var canQuickCreateCustom: Bool {
-        !trimmedName.isEmpty
-            && !existingNames.contains(trimmedName)
-            && !searchResults.contains { $0.name == trimmedName }
-    }
 
     var body: some View {
         NavigationStack {
             Form {
-                if existing == nil {
-                    Section("搜索或输入行业名称") {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
-                            TextField("搜索如：半导体、红利、人工智能", text: $name)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                            if !name.isEmpty {
-                                Button {
-                                    name = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
+                Section("行业名称") {
+                    TextField("例如：算力基建 / 核心宽基", text: $nameInput)
+                }
 
-                    if let errorText {
-                        Section {
-                            Text(errorText)
-                                .font(.system(size: 13))
-                                .foregroundStyle(MeowTheme.coral(scheme))
-                        }
-                    }
-
-                    if canQuickCreateCustom {
-                        Section {
-                            Button {
-                                Task { await save(industryName: trimmedName) }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "plus.circle.fill")
-                                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                                    Text("新建自定义行业「\(trimmedName)」")
-                                        .font(.system(size: 14.5, weight: .semibold))
-                                        .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
-                                    Spacer()
-                                }
-                            }
-                            .disabled(isSaving)
-                        }
-                    }
-
-                    Section("常用 ETF 行业（点击快速添加）") {
-                        if searchResults.isEmpty {
-                            Text("未匹配到预设行业，可点击上方或右上角直接新建「\(trimmedName)」。")
-                                .font(.system(size: 13))
-                                .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
-                        } else {
-                            ForEach(searchResults) { entry in
-                                let alreadyAdded = existingNames.contains(entry.name)
-                                Button {
-                                    guard !alreadyAdded else { return }
-                                    Task { await save(industryName: entry.name) }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        IndustryIconBadge(industry: entry.name, size: 28)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(entry.name)
-                                                .font(.system(size: 14.5, weight: .medium))
-                                                .foregroundStyle(alreadyAdded ? MeowTheme.ink3(scheme, style: themeStyle) : MeowTheme.ink1(scheme, style: themeStyle))
-                                            if !entry.keywords.isEmpty {
-                                                Text(entry.keywords.prefix(3).joined(separator: " · "))
-                                                    .font(.system(size: 11.5))
-                                                    .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
-                                                    .lineLimit(1)
-                                            }
-                                        }
-                                        Spacer()
-                                        if alreadyAdded {
-                                            Text("已添加")
-                                                .font(.system(size: 11.5, weight: .medium))
-                                                .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
-                                        } else {
-                                            Text("添加")
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 4)
-                                                .background(Capsule().fill(MeowTheme.accentBg(scheme, style: themeStyle)))
-                                        }
-                                    }
-                                }
-                                .disabled(alreadyAdded || isSaving)
-                            }
-                        }
-                    }
-                } else {
-                    Section("行业名称") {
-                        TextField("例如：半导体芯片、红利低波", text: $name)
-                    }
-
-                    if let errorText {
-                        Section {
-                            Text(errorText)
-                                .font(.system(size: 13))
-                                .foregroundStyle(MeowTheme.coral(scheme))
-                        }
+                if let errorText {
+                    Section {
+                        Text(errorText)
+                            .font(.system(size: 13))
+                            .foregroundStyle(MeowTheme.coral(scheme))
                     }
                 }
             }
-            .navigationTitle(existing == nil ? "新建行业" : "重命名行业")
+            .navigationTitle(existing == nil ? "新增行业" : "重命名行业")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -746,28 +634,25 @@ private struct EditWatchIndustrySheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSaving ? "保存中..." : "保存") {
-                        Task { await save(industryName: trimmedName) }
+                        Task { await save() }
                     }
-                    .disabled(trimmedName.isEmpty || isSaving || (existing == nil && existingNames.contains(trimmedName)))
-                    .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                    .disabled(nameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
                 }
             }
             .onAppear {
-                if let existing {
-                    name = existing.industry
-                }
+                nameInput = existing?.industry ?? ""
             }
         }
     }
 
-    private func save(industryName: String) async {
-        let trimmed = industryName.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func save() async {
+        let trimmed = nameInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         isSaving = true
         errorText = nil
         defer { isSaving = false }
         do {
-            try await watchStore.upsertIndustry(oldIndustry: existing?.industry, industry: trimmed)
+            try await marketStore.upsertIndustry(oldIndustry: existing?.industry, industry: trimmed)
             dismiss()
         } catch {
             errorText = error.localizedDescription
@@ -775,460 +660,39 @@ private struct EditWatchIndustrySheet: View {
     }
 }
 
-private struct MigrateDeleteIndustrySheet: View {
-    @Environment(WatchPoolStore.self) private var watchStore
+private struct MigrateMarketIndustrySheet: View {
+    @Environment(MarketStore.self) private var marketStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
 
-    let sourceIndustry: WatchIndustryItem
+    let sourceIndustry: MarketIndustryItem
     @State private var targetIndustry = ""
-    @State private var isDeleting = false
+    @State private var isMigrating = false
     @State private var errorText: String?
 
-    private var candidateTargets: [WatchIndustryItem] {
-        watchStore.snapshot.industries.filter { $0.industry != sourceIndustry.industry }
+    private var candidateTargets: [MarketIndustryItem] {
+        marketStore.snapshot.industries.filter { $0.industry != sourceIndustry.industry }
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Text("「\(sourceIndustry.industry)」下仍有 \(sourceIndustry.numEtfs) 只关注 ETF，请先选择迁移目标行业后再删除。")
+                    Text("「\(sourceIndustry.industry)」下仍有 \(sourceIndustry.numEtfs) 只 ETF，删除前需先将它们迁移至其他行业（同时写入人工归类覆写）。")
                         .font(.system(size: 13))
                         .foregroundStyle(MeowTheme.ink2(scheme))
                 }
 
-                if candidateTargets.isEmpty {
-                    Section {
-                        Text("当前没有其他行业可供迁移，请先新建一个目标行业或先清空该行业下的 ETF。")
+                Section("迁移目标行业") {
+                    if candidateTargets.isEmpty {
+                        Text("暂无其他行业，请先新建目标行业")
                             .font(.system(size: 13))
-                            .foregroundStyle(MeowTheme.coral(scheme))
-                    }
-                } else {
-                    Section("迁移至目标行业") {
-                        Picker("目标行业", selection: $targetIndustry) {
+                            .foregroundStyle(MeowTheme.ink3(scheme))
+                    } else {
+                        Picker("迁移至", selection: $targetIndustry) {
                             ForEach(candidateTargets) { ind in
                                 Text(ind.industry).tag(ind.industry)
                             }
-                        }
-                    }
-
-                    if let errorText {
-                        Section {
-                            Text(errorText)
-                                .font(.system(size: 13))
-                                .foregroundStyle(MeowTheme.coral(scheme))
-                        }
-                    }
-
-                    Section {
-                        Button(role: .destructive) {
-                            Task { await performDelete() }
-                        } label: {
-                            HStack {
-                                Spacer()
-                                if isDeleting {
-                                    ProgressView()
-                                } else {
-                                    Text("迁移并删除「\(sourceIndustry.industry)」")
-                                        .fontWeight(.semibold)
-                                }
-                                Spacer()
-                            }
-                        }
-                        .disabled(targetIndustry.isEmpty || isDeleting)
-                    }
-                }
-            }
-            .navigationTitle("迁移并删除行业")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
-            .onAppear {
-                if targetIndustry.isEmpty {
-                    targetIndustry = candidateTargets.first?.industry ?? ""
-                }
-            }
-        }
-    }
-
-    private func performDelete() async {
-        isDeleting = true
-        errorText = nil
-        defer { isDeleting = false }
-        do {
-            try await watchStore.deleteIndustry(sourceIndustry.industry, migrateTo: targetIndustry)
-            dismiss()
-        } catch {
-            errorText = error.localizedDescription
-        }
-    }
-}
-
-private struct ImportNTIndustriesSheet: View {
-    @Environment(RadarStore.self) private var radarStore
-    @Environment(WatchPoolStore.self) private var watchStore
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.radarThemeStyle) private var themeStyle
-
-    @State private var selectedIndustries: Set<String> = []
-    @State private var includeEtfs = true
-    @State private var isImporting = false
-    @State private var errorText: String?
-
-    private var existingNames: Set<String> {
-        Set(watchStore.snapshot.industries.map(\.industry))
-    }
-
-    var body: some View {
-        let columns = [GridItem(.adaptive(minimum: 98), spacing: 10)]
-
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("已存在行业自动跳过 · 本次已选 \(selectedIndustries.count) 项")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-
-                ScrollView {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
-                        ForEach(radarStore.snapshot.industries) { ind in
-                            let alreadyExists = existingNames.contains(ind.industry)
-                            let isSelected = selectedIndustries.contains(ind.industry)
-
-                            Button {
-                                guard !alreadyExists else { return }
-                                if isSelected {
-                                    selectedIndustries.remove(ind.industry)
-                                } else {
-                                    selectedIndustries.insert(ind.industry)
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    if isSelected {
-                                        Circle()
-                                            .fill(MeowTheme.accent(scheme, style: themeStyle))
-                                            .frame(width: 6, height: 6)
-                                    }
-                                    Text(alreadyExists ? "\(ind.industry) ✓" : ind.industry)
-                                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
-                                }
-                                .foregroundStyle(
-                                    alreadyExists
-                                        ? MeowTheme.ink3(scheme, style: themeStyle)
-                                        : (isSelected ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink1(scheme, style: themeStyle))
-                                )
-                                .frame(maxWidth: .infinity)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 10)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(
-                                            alreadyExists
-                                                ? MeowTheme.bgSurfaceSoft(scheme, style: themeStyle)
-                                                : (isSelected ? MeowTheme.accentBg(scheme, style: themeStyle) : MeowTheme.bgSurface(scheme, style: themeStyle))
-                                        )
-                                        .overlay(
-                                            Capsule(style: .continuous)
-                                                .stroke(
-                                                    isSelected ? MeowTheme.accent(scheme, style: themeStyle).opacity(0.45) : MeowTheme.hairline(scheme, style: themeStyle),
-                                                    lineWidth: 0.9
-                                                )
-                                        )
-                                )
-                            }
-                            .buttonStyle(AiryPressButtonStyle())
-                            .disabled(alreadyExists)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Toggle(isOn: $includeEtfs) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("同时导入所选行业的国家队 ETF")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
-                            Text("自动写入并秒级同步历史日线数据")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-                        }
-                    }
-                    .tint(MeowTheme.accent(scheme, style: themeStyle))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .airyCard(cornerRadius: 16)
-
-                if let errorText {
-                    Text(errorText)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(MeowTheme.coral(scheme))
-                }
-
-                Button {
-                    Task { await performImport() }
-                } label: {
-                    HStack {
-                        Spacer()
-                        if isImporting {
-                            ProgressView()
-                                .tint(.white)
-                        } else {
-                            Text("导入所选 \(selectedIndustries.count) 个行业")
-                                .font(.system(size: 15, weight: .semibold))
-                        }
-                        Spacer()
-                    }
-                    .foregroundStyle(.white)
-                    .frame(height: 46)
-                    .background(
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .fill(selectedIndustries.isEmpty ? MeowTheme.ink3(scheme, style: themeStyle) : MeowTheme.accent(scheme, style: themeStyle))
-                    )
-                }
-                .buttonStyle(AiryPressButtonStyle())
-                .disabled(selectedIndustries.isEmpty || isImporting)
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 16)
-            .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
-            .navigationTitle("从国家队行业批量导入")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-        }
-    }
-
-    private func performImport() async {
-        isImporting = true
-        errorText = nil
-        defer { isImporting = false }
-        do {
-            _ = try await watchStore.importNTIndustries(Array(selectedIndustries), includeEtfs: includeEtfs)
-            dismiss()
-        } catch {
-            errorText = error.localizedDescription
-        }
-    }
-}
-
-// MARK: - ETF 维护页（单笔录入代码 + 行业分组管理）
-
-struct WatchETFManageView: View {
-    @Environment(WatchPoolStore.self) private var watchStore
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.radarThemeStyle) private var themeStyle
-
-    @State private var searchText = ""
-    @State private var showAddSheet = false
-    @State private var showTokenSheet = false
-    @State private var reassignTarget: WatchETFItem?
-    @State private var errorMessage: String?
-
-    private var filteredETFs: [WatchETFItem] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return watchStore.snapshot.etfs }
-        return watchStore.snapshot.etfs.filter {
-            $0.code.localizedCaseInsensitiveContains(q)
-                || $0.name.localizedCaseInsensitiveContains(q)
-                || $0.industry.localizedCaseInsensitiveContains(q)
-        }
-    }
-
-    private var groupedIndustries: [(industry: String, etfs: [WatchETFItem])] {
-        let byInd = Dictionary(grouping: filteredETFs, by: \.industry)
-        var out: [(String, [WatchETFItem])] = []
-        for ind in watchStore.snapshot.industries {
-            if let list = byInd[ind.industry], !list.isEmpty {
-                out.append((ind.industry, list.sorted { $0.marketValue > $1.marketValue }))
-            }
-        }
-        return out
-    }
-
-    var body: some View {
-        List {
-            if !watchStore.hasAdminToken {
-                Section {
-                    HStack(spacing: 10) {
-                        Image(systemName: "lock.shield")
-                            .foregroundStyle(MeowTheme.malt(scheme))
-                        Text("需先解锁维护口令才能录入或删除 ETF")
-                            .font(.system(size: 13))
-                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-                        Spacer()
-                        Button("解锁") {
-                            showTokenSheet = true
-                        }
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                    }
-                }
-                .listRowBackground(MeowTheme.maltBg(scheme))
-            }
-
-            if groupedIndustries.isEmpty {
-                Section {
-                    Text(watchStore.snapshot.etfs.isEmpty ? "暂无关注 ETF，点击右上角「+ 添加」录入 6 位代码。" : "没有匹配的 ETF")
-                        .font(.system(size: 13))
-                        .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
-                }
-                .listRowBackground(MeowTheme.bgSurface(scheme, style: themeStyle))
-            } else {
-                ForEach(groupedIndustries, id: \.industry) { group in
-                    Section("\(group.industry)（\(group.etfs.count) 只）") {
-                        ForEach(group.etfs) { etf in
-                            Button {
-                                reassignTarget = etf
-                            } label: {
-                                HStack(spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text(etf.name)
-                                                .font(.system(size: 14.5, weight: .semibold))
-                                                .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
-                                                .lineLimit(1)
-                                            Text(etf.code)
-                                                .meowNumeric(12, weight: .medium)
-                                                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-                                        }
-                                        Text("最新价 \(CNFormatter.formatPrice(etf.close)) · 规模 \(CNFormatter.formatYuan(etf.marketValue))")
-                                            .meowNumeric(11.5, weight: .medium)
-                                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-                                    }
-
-                                    Spacer(minLength: 6)
-
-                                    syncBadge(for: etf.syncStatus)
-                                }
-                            }
-                            .listRowBackground(MeowTheme.bgSurface(scheme, style: themeStyle))
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    Task {
-                                        do {
-                                            try await watchStore.deleteETF(code: etf.code)
-                                        } catch {
-                                            errorMessage = error.localizedDescription
-                                        }
-                                    }
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
-        .searchable(text: $searchText, prompt: "搜索代码、名称或行业")
-        .navigationTitle("ETF 维护")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showAddSheet = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .bold))
-                        Text("添加")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                }
-            }
-        }
-        .refreshable {
-            await watchStore.refresh()
-        }
-        .sheet(isPresented: $showTokenSheet) {
-            AdminTokenSheet()
-        }
-        .sheet(isPresented: $showAddSheet) {
-            AddWatchETFSheet()
-        }
-        .sheet(item: $reassignTarget) { target in
-            ReassignWatchETFSheet(etf: target)
-        }
-        .alert("操作失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-            Button("确定", role: .cancel) {}
-        } message: {
-            Text(errorMessage ?? "")
-        }
-    }
-
-    @ViewBuilder
-    private func syncBadge(for status: String) -> some View {
-        switch status {
-        case "pending_backfill":
-            Text("待同步")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(MeowTheme.accentBg(scheme, style: themeStyle)))
-        case "error":
-            Text("异常")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(MeowTheme.coral(scheme))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(MeowTheme.coralBg(scheme)))
-        default:
-            Text("已同步")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(MeowTheme.pine(scheme))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(MeowTheme.pineBg(scheme)))
-        }
-    }
-}
-
-private struct ReassignWatchETFSheet: View {
-    @Environment(WatchPoolStore.self) private var watchStore
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.radarThemeStyle) private var themeStyle
-
-    let etf: WatchETFItem
-    @State private var selectedIndustry = ""
-    @State private var isSaving = false
-    @State private var errorText: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("标的") {
-                    HStack {
-                        Text(etf.name)
-                            .fontWeight(.semibold)
-                        Spacer()
-                        Text(etf.code)
-                            .meowNumeric(13, weight: .medium)
-                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-                    }
-                }
-
-                Section("归属关注行业") {
-                    Picker("行业", selection: $selectedIndustry) {
-                        ForEach(watchStore.snapshot.industries) { ind in
-                            Text(ind.industry).tag(ind.industry)
                         }
                     }
                 }
@@ -1241,7 +705,410 @@ private struct ReassignWatchETFSheet: View {
                     }
                 }
             }
-            .navigationTitle("调整所属行业")
+            .navigationTitle("迁移并删除行业")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isMigrating ? "处理中..." : "迁移并删除") {
+                        Task { await confirmDelete() }
+                    }
+                    .foregroundStyle(MeowTheme.coral(scheme))
+                    .disabled(targetIndustry.isEmpty || isMigrating)
+                }
+            }
+            .onAppear {
+                targetIndustry = candidateTargets.first?.industry ?? ""
+            }
+        }
+    }
+
+    private func confirmDelete() async {
+        isMigrating = true
+        errorText = nil
+        defer { isMigrating = false }
+        do {
+            try await marketStore.deleteIndustry(sourceIndustry.industry, migrateTo: targetIndustry)
+            dismiss()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 已排除 ETF 管理页（支持恢复）
+
+struct MarketExcludedETFsView: View {
+    @Environment(MarketStore.self) private var marketStore
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
+
+    @State private var showTokenSheet = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        List {
+            if marketStore.excludedETFs.isEmpty {
+                Section {
+                    Text("当前没有手工排除的 ETF。若在 ETF 市场中发现漏网的债基/货基或其他异常标的，可在该 ETF 详情页右上角「...」菜单中选择排除。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                        .padding(.vertical, 8)
+                }
+            } else {
+                Section("已从市场列表排除的标的") {
+                    ForEach(marketStore.excludedETFs) { etf in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(etf.name)
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                        .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+                                    Text(etf.code)
+                                        .meowNumeric(12, weight: .medium)
+                                        .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
+                                }
+                                Text("归属行业：\(etf.industry)")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                            }
+                            Spacer()
+                            Button("恢复") {
+                                restore(etf.code)
+                            }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                            .disabled(marketStore.isMutating)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("已排除 ETF")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .task {
+            await marketStore.loadExcludedETFs()
+        }
+        .refreshable {
+            await marketStore.loadExcludedETFs()
+        }
+        .sheet(isPresented: $showTokenSheet) {
+            AdminTokenSheet()
+        }
+        .alert("操作失败", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func restore(_ code: String) {
+        guard marketStore.hasAdminToken else {
+            showTokenSheet = true
+            return
+        }
+        Task {
+            do {
+                try await marketStore.setETFExcluded(code: code, excluded: false)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - 按需获取更多历史数据弹层（行业 / ETF 详情页右上角 ... 触发）
+
+struct MarketHistoryBackfillSheet: View {
+    @Environment(MarketStore.self) private var marketStore
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
+
+    let scope: String // "etf" | "industry"
+    let code: String?
+    let industry: String?
+    let displayTitle: String
+    let earliestDate: String?
+
+    @State private var selectedRange: MarketBackfillRange = .threeYears
+    @State private var customDate: Date = MarketBackfillRange.threeYears.defaultDate()
+    @State private var isSubmitting = false
+    @State private var showTokenSheet = false
+    @State private var resultBanner: String?
+    @State private var errorText: String?
+
+    private var computedStartDate: String {
+        selectedRange.startDateString(customDate: customDate)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Text("目标")
+                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                        Spacer()
+                        Text(displayTitle)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+                    }
+                    HStack {
+                        Text("当前最早数据")
+                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                        Spacer()
+                        Text(earliestDate.map { String($0.prefix(10)) } ?? "待回补")
+                            .meowNumeric(13.5, weight: .semibold)
+                            .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                    }
+                } header: {
+                    Text("回补对象")
+                }
+
+                Section {
+                    let columns = [GridItem(.adaptive(minimum: 86), spacing: 8)]
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                        ForEach(MarketBackfillRange.allCases) { r in
+                            let active = selectedRange == r
+                            Button {
+                                selectedRange = r
+                                if r != .custom {
+                                    customDate = r.defaultDate()
+                                }
+                            } label: {
+                                Text(r.title)
+                                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+                                    .foregroundStyle(active ? .white : MeowTheme.ink1(scheme, style: themeStyle))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(active ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.bgSurfaceSoft(scheme, style: themeStyle))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    if selectedRange == .custom {
+                        DatePicker(
+                            "自定义起始日",
+                            selection: $customDate,
+                            in: MarketBackfillRange.minDate...Date(),
+                            displayedComponents: .date
+                        )
+                    }
+
+                    HStack {
+                        Text("回补起始日期")
+                            .font(.system(size: 13))
+                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                        Spacer()
+                        Text(computedStartDate)
+                            .meowNumeric(13.5, weight: .semibold)
+                            .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+                    }
+                } header: {
+                    Text("选择历史区间")
+                } footer: {
+                    Text("提交后将写入后台采集队列并自动触发 GitHub Actions 拉取历史份额与收盘价，完成后下拉刷新即可查看。")
+                }
+
+                if !marketStore.hasAdminToken {
+                    Section {
+                        Button {
+                            showTokenSheet = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "lock.fill")
+                                    .foregroundStyle(MeowTheme.malt(scheme))
+                                Text("需先解锁维护口令，点击验证")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+                            }
+                        }
+                    }
+                }
+
+                if let errorText {
+                    Section {
+                        Text(errorText)
+                            .font(.system(size: 13))
+                            .foregroundStyle(MeowTheme.coral(scheme))
+                    }
+                }
+
+                if let resultBanner {
+                    Section {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(MeowTheme.pine(scheme))
+                            Text(resultBanner)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+                        }
+                    }
+                }
+
+                Section {
+                    Button {
+                        Task { await submitBackfill() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isSubmitting {
+                                ProgressView()
+                            } else {
+                                Text("提交历史回补任务")
+                                    .fontWeight(.semibold)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .disabled(isSubmitting || !marketStore.hasAdminToken)
+                    .foregroundStyle(marketStore.hasAdminToken ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink3(scheme))
+                }
+            }
+            .navigationTitle("获取更多历史数据")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showTokenSheet) {
+                AdminTokenSheet()
+            }
+        }
+    }
+
+    private func submitBackfill() async {
+        isSubmitting = true
+        errorText = nil
+        resultBanner = nil
+        defer { isSubmitting = false }
+        do {
+            let res = try await marketStore.enqueueBackfill(
+                scope: scope,
+                code: code,
+                industry: industry,
+                startDate: computedStartDate
+            )
+            let taskPart = res.taskId.map { "任务 #\($0)" } ?? "回补任务"
+            let cntPart = res.targetCount.map { "（共 \($0) 只标的）" } ?? ""
+            resultBanner = "\(taskPart)已入队\(cntPart)，起始日 \(res.startDate ?? computedStartDate)"
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 手工纠偏 ETF 所属行业弹层
+
+struct MarketOverrideIndustrySheet: View {
+    @Environment(MarketStore.self) private var marketStore
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
+
+    let etf: MarketETFItem
+    @State private var searchText = ""
+    @State private var selectedIndustry = ""
+    @State private var isSaving = false
+    @State private var errorText: String?
+
+    private var allIndustryNames: [String] {
+        var names = marketStore.snapshot.industries.map(\.industry)
+        for entry in ETFIndustryCatalog.allEntries where !names.contains(entry.name) && entry.name != "债券货币" {
+            names.append(entry.name)
+        }
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return names }
+        return names.filter { $0.localizedCaseInsensitiveContains(q) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        Text("标的")
+                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                        Spacer()
+                        Text("\(etf.name) (\(etf.code))")
+                            .fontWeight(.semibold)
+                    }
+                    HStack {
+                        Text("自动分类")
+                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                        Spacer()
+                        Text(etf.autoIndustry ?? etf.industry)
+                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                    }
+                    if let ov = etf.industryOverride {
+                        HStack {
+                            Text("当前人工纠偏")
+                                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                            Spacer()
+                            Text(ov)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                        }
+                    }
+                }
+
+                if etf.industryOverride != nil {
+                    Section {
+                        Button {
+                            Task { await save(resetToAuto: true) }
+                        } label: {
+                            HStack {
+                                Image(systemName: "arrow.uturn.backward")
+                                Text("恢复自动分类（\(etf.autoIndustry ?? "其他主题")）")
+                            }
+                            .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                        }
+                        .disabled(isSaving)
+                    }
+                }
+
+                if let errorText {
+                    Section {
+                        Text(errorText)
+                            .font(.system(size: 13))
+                            .foregroundStyle(MeowTheme.coral(scheme))
+                    }
+                }
+
+                Section("选择目标行业") {
+                    ForEach(allIndustryNames, id: \.self) { name in
+                        Button {
+                            selectedIndustry = name
+                        } label: {
+                            HStack {
+                                Text(name)
+                                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+                                Spacer()
+                                if selectedIndustry == name {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $searchText, prompt: "搜索行业名称")
+            .navigationTitle("修改所属行业")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1249,10 +1116,9 @@ private struct ReassignWatchETFSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSaving ? "保存中..." : "保存") {
-                        Task { await save() }
+                        Task { await save(resetToAuto: false) }
                     }
                     .disabled(selectedIndustry.isEmpty || isSaving)
-                    .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                 }
             }
             .onAppear {
@@ -1261,428 +1127,19 @@ private struct ReassignWatchETFSheet: View {
         }
     }
 
-    private func save() async {
+    private func save(resetToAuto: Bool) async {
         isSaving = true
         errorText = nil
         defer { isSaving = false }
         do {
-            _ = try await watchStore.upsertETF(code: etf.code, industry: selectedIndustry, name: etf.name, close: etf.close)
+            _ = try await marketStore.overrideETFIndustry(
+                code: etf.code,
+                industry: resetToAuto ? nil : selectedIndustry,
+                resetToAuto: resetToAuto
+            )
             dismiss()
         } catch {
             errorText = error.localizedDescription
-        }
-    }
-}
-
-private struct PendingETFBackfillPrompt: Equatable {
-    let code: String
-    let name: String
-    let startDate: String
-}
-
-private struct AddWatchETFSheet: View {
-    @Environment(WatchPoolStore.self) private var watchStore
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.radarThemeStyle) private var themeStyle
-
-    @State private var codeInput = ""
-    @State private var selectedIndustry = ""
-    @State private var matchedIndustry: String?
-    @State private var lookupResult: WatchETFLookupResult?
-    @State private var isLookingUp = false
-    @State private var isSubmitting = false
-    @State private var isCreatingMatchedIndustry = false
-    @State private var isTriggeringSync = false
-    @State private var lookupError: String?
-    @State private var historyRange: WatchHistoryRange = .oneYear
-    @State private var customStartDate: Date = WatchHistoryRange.oneYear.defaultDate()
-    @State private var pendingSyncPrompt: PendingETFBackfillPrompt?
-
-    private var selectedStartDateString: String {
-        historyRange.startDateString(customDate: customStartDate)
-    }
-
-    private var unconfiguredMatchedIndustry: String? {
-        guard let matched = matchedIndustry?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !matched.isEmpty else { return nil }
-        let exists = watchStore.snapshot.industries.contains { $0.industry == matched }
-        return exists ? nil : matched
-    }
-
-    var body: some View {
-        let columns = [GridItem(.adaptive(minimum: 94), spacing: 8)]
-        let rangeColumns = [GridItem(.adaptive(minimum: 82), spacing: 8)]
-
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("输入 6 位沪/深 ETF 代码自动识别标的")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-
-                    HStack(spacing: 10) {
-                        TextField("如 588000", text: $codeInput)
-                            .keyboardType(.numberPad)
-                            .meowNumeric(18, weight: .bold)
-                            .onChange(of: codeInput) { _, newValue in
-                                let digits = String(newValue.filter(\.isNumber).prefix(6))
-                                if digits != newValue {
-                                    codeInput = digits
-                                    return
-                                }
-                                if digits.count == 6 {
-                                    Task { await performLookup(code: digits) }
-                                } else {
-                                    lookupResult = nil
-                                    matchedIndustry = nil
-                                    lookupError = nil
-                                }
-                            }
-
-                        Button {
-                            Task { await performLookup(code: codeInput) }
-                        } label: {
-                            if isLookingUp {
-                                ProgressView()
-                            } else {
-                                Text("查询")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Capsule().fill(MeowTheme.accentBg(scheme, style: themeStyle)))
-                            }
-                        }
-                        .disabled(codeInput.count != 6 || isLookingUp)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(MeowTheme.bgSurface(scheme, style: themeStyle))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .stroke(MeowTheme.accent(scheme, style: themeStyle).opacity(0.65), lineWidth: 1.2)
-                            )
-                    )
-
-                    if let lookupError {
-                        Text(lookupError)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(MeowTheme.coral(scheme))
-                    }
-
-                    if let result = lookupResult {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(result.name)
-                                    .font(.system(size: 15.5, weight: .bold))
-                                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
-                                Spacer()
-                                Text(CNFormatter.formatPrice(result.close))
-                                    .meowNumeric(14.5, weight: .bold)
-                                    .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
-                            }
-                            HStack(spacing: 6) {
-                                Text(result.exchange == "sz" ? "SZ 深交所" : "SH 上交所")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(MeowTheme.accentBg(scheme, style: themeStyle)))
-
-                                if let matched = matchedIndustry {
-                                    Text("匹配：\(matched)")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(MeowTheme.bgSurfaceSoft(scheme, style: themeStyle)))
-                                }
-
-                                Text(result.historyReady ? "库内已有历史" : "库外新标的")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(result.historyReady ? MeowTheme.pine(scheme) : MeowTheme.accent(scheme, style: themeStyle))
-                            }
-                        }
-                        .padding(14)
-                        .airyCard(cornerRadius: 16)
-                    }
-
-                    Text("归属关注行业")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-
-                    if watchStore.snapshot.industries.isEmpty {
-                        Text("暂无关注行业，请先在「行业维护」新建或导入行业。")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(MeowTheme.coral(scheme))
-                    } else {
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-                            ForEach(watchStore.snapshot.industries) { ind in
-                                let isSelected = selectedIndustry == ind.industry
-                                Button {
-                                    selectedIndustry = ind.industry
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        if isSelected {
-                                            Circle()
-                                                .fill(MeowTheme.accent(scheme, style: themeStyle))
-                                                .frame(width: 6, height: 6)
-                                        }
-                                        Text(ind.industry)
-                                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.8)
-                                    }
-                                    .foregroundStyle(isSelected ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink1(scheme, style: themeStyle))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 9)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(isSelected ? MeowTheme.accentBg(scheme, style: themeStyle) : MeowTheme.bgSurface(scheme, style: themeStyle))
-                                            .overlay(
-                                                Capsule(style: .continuous)
-                                                    .stroke(isSelected ? MeowTheme.accent(scheme, style: themeStyle).opacity(0.45) : MeowTheme.hairline(scheme, style: themeStyle), lineWidth: 0.9)
-                                            )
-                                    )
-                                }
-                                .buttonStyle(AiryPressButtonStyle())
-                            }
-                        }
-                    }
-
-                    HStack {
-                        Text("历史数据范围")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-                        Spacer()
-                        Text("\(selectedStartDateString) 起")
-                            .meowNumeric(12, weight: .semibold)
-                            .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                    }
-                    .padding(.top, 2)
-
-                    LazyVGrid(columns: rangeColumns, alignment: .leading, spacing: 8) {
-                        ForEach(WatchHistoryRange.allCases) { option in
-                            let isSelected = historyRange == option
-                            Button {
-                                historyRange = option
-                                if option != .custom {
-                                    customStartDate = option.defaultDate()
-                                }
-                            } label: {
-                                Text(option.title)
-                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .foregroundStyle(isSelected ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink1(scheme, style: themeStyle))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(isSelected ? MeowTheme.accentBg(scheme, style: themeStyle) : MeowTheme.bgSurface(scheme, style: themeStyle))
-                                            .overlay(
-                                                Capsule(style: .continuous)
-                                                    .stroke(isSelected ? MeowTheme.accent(scheme, style: themeStyle).opacity(0.45) : MeowTheme.hairline(scheme, style: themeStyle), lineWidth: 0.9)
-                                            )
-                                    )
-                            }
-                            .buttonStyle(AiryPressButtonStyle())
-                        }
-                    }
-
-                    if historyRange == .custom {
-                        VStack(alignment: .leading, spacing: 6) {
-                            DatePicker(
-                                "起始日期",
-                                selection: $customStartDate,
-                                in: WatchHistoryRange.minDate2016...Date(),
-                                displayedComponents: .date
-                            )
-                            .font(.system(size: 13.5, weight: .medium))
-                            .tint(MeowTheme.accent(scheme, style: themeStyle))
-
-                            Text("最早仅支持选择到 2016-01-01")
-                                .font(.system(size: 11))
-                                .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .airyCard(cornerRadius: 14)
-                    }
-
-                    Button {
-                        Task { await submitAdd() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isSubmitting || isTriggeringSync {
-                                ProgressView()
-                                    .tint(.white)
-                            } else {
-                                Text(selectedIndustry.isEmpty ? "请选择归属行业" : "确认添加到「\(selectedIndustry)」")
-                                    .font(.system(size: 15, weight: .semibold))
-                            }
-                            Spacer()
-                        }
-                        .foregroundStyle(.white)
-                        .frame(height: 46)
-                        .background(
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .fill((lookupResult == nil || selectedIndustry.isEmpty) ? MeowTheme.ink3(scheme, style: themeStyle) : MeowTheme.accent(scheme, style: themeStyle))
-                        )
-                    }
-                    .buttonStyle(AiryPressButtonStyle())
-                    .disabled(lookupResult == nil || selectedIndustry.isEmpty || isSubmitting || isTriggeringSync)
-                    .padding(.top, 6)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
-            }
-            .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
-            .safeAreaInset(edge: .bottom) {
-                if unconfiguredMatchedIndustry != nil {
-                    Button {
-                        if let missing = unconfiguredMatchedIndustry {
-                            Task { await quickCreateMatchedIndustry(missing) }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            if isCreatingMatchedIndustry {
-                                ProgressView()
-                                    .controlSize(.mini)
-                            }
-                            Text("还没有配置该行业？")
-                                .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-                            Text("点击立刻新建")
-                                .fontWeight(.semibold)
-                                .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
-                        }
-                        .font(.system(size: 12.5))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(.ultraThinMaterial)
-                    }
-                    .buttonStyle(AiryPressButtonStyle())
-                    .disabled(isCreatingMatchedIndustry)
-                }
-            }
-            .navigationTitle("单笔添加关注 ETF")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .onAppear {
-                if selectedIndustry.isEmpty {
-                    selectedIndustry = watchStore.snapshot.industries.first?.industry ?? ""
-                }
-            }
-            .alert(
-                "已添加到关注池",
-                isPresented: Binding(
-                    get: { pendingSyncPrompt != nil },
-                    set: { if !$0 { pendingSyncPrompt = nil } }
-                ),
-                presenting: pendingSyncPrompt
-            ) { prompt in
-                Button("等下一轮自动同步", role: .cancel) {
-                    pendingSyncPrompt = nil
-                    dismiss()
-                }
-                Button("立即同步") {
-                    Task { await triggerSyncNow(prompt) }
-                }
-            } message: { prompt in
-                Text("「\(prompt.name)」已加入「\(selectedIndustry)」（历史范围 \(prompt.startDate) 起）。GitHub Actions 每月有调用次数限制，是否立即同步数据？")
-            }
-        }
-    }
-
-    private func performLookup(code: String) async {
-        guard code.count == 6 else { return }
-        isLookingUp = true
-        lookupError = nil
-        defer { isLookingUp = false }
-        do {
-            let res = try await watchStore.lookupETF(code: code)
-            lookupResult = res
-            let suggested = res.existingIndustry
-                ?? res.suggestedIndustry
-                ?? ETFIndustryCatalog.classify(name: res.name)
-            matchedIndustry = suggested
-            if watchStore.snapshot.industries.contains(where: { $0.industry == suggested }) {
-                selectedIndustry = suggested
-            }
-        } catch {
-            lookupResult = nil
-            matchedIndustry = nil
-            lookupError = error.localizedDescription
-        }
-    }
-
-    private func quickCreateMatchedIndustry(_ industry: String) async {
-        isCreatingMatchedIndustry = true
-        lookupError = nil
-        defer { isCreatingMatchedIndustry = false }
-        do {
-            try await watchStore.upsertIndustry(industry: industry)
-            selectedIndustry = industry
-        } catch {
-            lookupError = error.localizedDescription
-        }
-    }
-
-    private func submitAdd() async {
-        guard let result = lookupResult, !selectedIndustry.isEmpty else { return }
-        isSubmitting = true
-        lookupError = nil
-        defer { isSubmitting = false }
-        let startDate = selectedStartDateString
-        do {
-            let res = try await watchStore.upsertETF(
-                code: result.code,
-                industry: selectedIndustry,
-                name: result.name,
-                close: result.close,
-                historyStartDate: startDate,
-                autoBackfill: false
-            )
-            if res.syncStatus == "pending_backfill" || !result.historyReady {
-                pendingSyncPrompt = PendingETFBackfillPrompt(
-                    code: result.code,
-                    name: result.name,
-                    startDate: startDate
-                )
-            } else {
-                dismiss()
-            }
-        } catch {
-            lookupError = error.localizedDescription
-        }
-    }
-
-    private func triggerSyncNow(_ prompt: PendingETFBackfillPrompt) async {
-        isTriggeringSync = true
-        lookupError = nil
-        defer { isTriggeringSync = false }
-        do {
-            _ = try await watchStore.triggerSync(
-                mode: "etf_sync",
-                codes: [prompt.code],
-                startDate: prompt.startDate
-            )
-            pendingSyncPrompt = nil
-            dismiss()
-        } catch {
-            pendingSyncPrompt = nil
-            lookupError = "已保存关注 ETF，但触发同步失败：\(error.localizedDescription)"
         }
     }
 }

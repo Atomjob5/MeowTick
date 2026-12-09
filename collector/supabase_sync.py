@@ -183,11 +183,17 @@ class SupabaseStore:
             return []
         return self._select_all("etf_holder_periods", {"select": "*", "order": "report_date.asc"})
 
-    def get_watch_etfs(self):
-        """返回 watch_etfs 表全部记录（ETF 关注池）。"""
+    def get_market_etfs(self):
+        """返回 market_etfs 表全部记录（ETF 市场全量标的）。"""
         if self.dry_run:
             return []
-        return self._select_all("watch_etfs", {"select": "*"})
+        return self._select_all("market_etfs", {"select": "*"})
+
+    def get_market_industries(self):
+        """返回 market_industries 表全部记录。"""
+        if self.dry_run:
+            return []
+        return self._select_all("market_industries", {"select": "*"})
 
     def call_rpc(self, func_name, payload=None):
         """调用 Supabase Postgres RPC 函数。"""
@@ -324,9 +330,19 @@ class SupabaseStore:
             progress_cb=progress_cb,
         )
 
-    def upsert_watch_etfs(self, rows, batch_size=None, workers=1, progress_cb=None):
+    def upsert_market_industries(self, rows, batch_size=None, workers=1, progress_cb=None):
         return self.upsert_rows(
-            "watch_etfs",
+            "market_industries",
+            rows,
+            on_conflict="industry",
+            batch_size=batch_size,
+            workers=workers,
+            progress_cb=progress_cb,
+        )
+
+    def upsert_market_etfs(self, rows, batch_size=None, workers=1, progress_cb=None):
+        return self.upsert_rows(
+            "market_etfs",
             rows,
             on_conflict="code",
             batch_size=batch_size,
@@ -490,12 +506,12 @@ class SupabaseStore:
         rows = self._select_all("collector_runs", params, page_size=1, single_page=True)
         return len(rows) > 0
 
-    def update_watch_etf_sync_error(self, code, sync_status, sync_error=None):
+    def update_market_etf_sync_error(self, code, sync_status, sync_error=None):
         if self.dry_run or not code:
             return
         self._request_with_retry(
             "PATCH",
-            self._rest_url("watch_etfs"),
+            self._rest_url("market_etfs"),
             params={"code": f"eq.{code}"},
             headers=self._headers(prefer="return=minimal"),
             json={"sync_status": sync_status, "sync_error": sync_error},

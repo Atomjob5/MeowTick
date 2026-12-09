@@ -79,7 +79,7 @@ public final class AppPreferences {
     }
 
     public var themeStyle: RadarThemeStyle {
-        workspaceMode == .watchPool ? .skyBlue : .sageGreen
+        workspaceMode == .etfMarket ? .skyBlue : .sageGreen
     }
 
     public var supabaseURL: String {
@@ -100,7 +100,11 @@ public final class AppPreferences {
         self.appearanceMode = AppearanceMode(rawValue: modeRaw) ?? .system
         self.redUpGreenDown = defaults.object(forKey: Keys.redUpGreenDown) as? Bool ?? true
         let wsRaw = defaults.string(forKey: Keys.workspaceMode) ?? RadarWorkspaceMode.nationalTeam.rawValue
-        self.workspaceMode = RadarWorkspaceMode(rawValue: wsRaw) ?? .nationalTeam
+        if wsRaw == "watchPool" {
+            self.workspaceMode = .etfMarket
+        } else {
+            self.workspaceMode = RadarWorkspaceMode(rawValue: wsRaw) ?? .nationalTeam
+        }
         let cfg = SupabaseConfig.current()
         self.supabaseURL = cfg.urlString
         self.supabaseAnonKey = cfg.anonKey

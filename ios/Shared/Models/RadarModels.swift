@@ -655,34 +655,35 @@ public struct WidgetIndustryBrief: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-// MARK: - v4 Watch Pool (ETF 关注)
+// MARK: - v5 ETF Market (ETF 市场)
 
 public enum RadarWorkspaceMode: String, CaseIterable, Identifiable, Sendable {
     case nationalTeam = "nationalTeam"
-    case watchPool = "watchPool"
+    case etfMarket = "etfMarket"
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
         case .nationalTeam: return "ETF 国家队"
-        case .watchPool: return "ETF 关注"
+        case .etfMarket: return "ETF 市场"
         }
     }
 
     public var systemImage: String {
         switch self {
         case .nationalTeam: return "shield.lefthalf.filled"
-        case .watchPool: return "scope"
+        case .etfMarket: return "chart.bar.xaxis"
         }
     }
 }
 
-public struct WatchPoolMeta: Codable, Sendable, Equatable {
+public struct MarketMeta: Codable, Sendable, Equatable {
     public let tradeDate: String
     public let prevTradeDate: String?
     public let numEtfs: Int
     public let numIndustries: Int
+    public let excludedCount: Int?
     public let totalMarketValue: Double
     public let netFlow1dYuan: Double
     public let anomalyIndustryCount: Int
@@ -693,6 +694,7 @@ public struct WatchPoolMeta: Codable, Sendable, Equatable {
         case prevTradeDate = "prev_trade_date"
         case numEtfs = "num_etfs"
         case numIndustries = "num_industries"
+        case excludedCount = "excluded_count"
         case totalMarketValue = "total_market_value"
         case netFlow1dYuan = "net_flow_1d_yuan"
         case anomalyIndustryCount = "anomaly_industry_count"
@@ -700,7 +702,7 @@ public struct WatchPoolMeta: Codable, Sendable, Equatable {
     }
 }
 
-public struct WatchIndustryItem: Codable, Sendable, Equatable, Hashable, Identifiable {
+public struct MarketIndustryItem: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let industry: String
     public let id: Int
     public let displayOrder: Int
@@ -716,6 +718,7 @@ public struct WatchIndustryItem: Codable, Sendable, Equatable, Hashable, Identif
     public let estNetFlow1d: Double?
     public let deltaShare5dPct: Double?
     public let sparkline10d: [Double]
+    public let earliestTradeDate: String?
     public let isAnomaly: Bool
     public let anomalyReason: String?
 
@@ -734,6 +737,7 @@ public struct WatchIndustryItem: Codable, Sendable, Equatable, Hashable, Identif
         case estNetFlow1d = "est_net_flow_1d"
         case deltaShare5dPct = "delta_share_5d_pct"
         case sparkline10d = "sparkline_10d"
+        case earliestTradeDate = "earliest_trade_date"
         case isAnomaly = "is_anomaly"
         case anomalyReason = "anomaly_reason"
     }
@@ -766,11 +770,13 @@ public struct WatchIndustryItem: Codable, Sendable, Equatable, Hashable, Identif
     }
 }
 
-public struct WatchETFItem: Codable, Sendable, Equatable, Hashable, Identifiable {
+public struct MarketETFItem: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let code: String
     public let name: String
     public let exchange: String
     public let industry: String
+    public let autoIndustry: String?
+    public let industryOverride: String?
     public let indexName: String
     public let close: Double?
     public let totalShare: Double
@@ -783,14 +789,19 @@ public struct WatchETFItem: Codable, Sendable, Equatable, Hashable, Identifiable
     public let sparkline10d: [Double]
     public let isAnomaly: Bool
     public let anomalyTags: [String]
+    public let isActive: Bool
+    public let isExcluded: Bool
+    public let earliestTradeDate: String?
+    public let backfillStartDate: String?
     public let syncStatus: String
     public let syncError: String?
-    public let backfillStartDate: String?
 
     public var id: String { code }
 
     enum CodingKeys: String, CodingKey {
         case code, name, exchange, industry, close
+        case autoIndustry = "auto_industry"
+        case industryOverride = "industry_override"
         case indexName = "index_name"
         case totalShare = "total_share"
         case marketValue = "market_value"
@@ -802,9 +813,40 @@ public struct WatchETFItem: Codable, Sendable, Equatable, Hashable, Identifiable
         case sparkline10d = "sparkline_10d"
         case isAnomaly = "is_anomaly"
         case anomalyTags = "anomaly_tags"
+        case isActive = "is_active"
+        case isExcluded = "is_excluded"
+        case earliestTradeDate = "earliest_trade_date"
+        case backfillStartDate = "backfill_start_date"
         case syncStatus = "sync_status"
         case syncError = "sync_error"
-        case backfillStartDate = "backfill_start_date"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = try c.decode(String.self, forKey: .code)
+        name = try c.decode(String.self, forKey: .name)
+        exchange = try c.decodeIfPresent(String.self, forKey: .exchange) ?? "sh"
+        industry = try c.decodeIfPresent(String.self, forKey: .industry) ?? "其他主题"
+        autoIndustry = try c.decodeIfPresent(String.self, forKey: .autoIndustry)
+        industryOverride = try c.decodeIfPresent(String.self, forKey: .industryOverride)
+        indexName = try c.decodeIfPresent(String.self, forKey: .indexName) ?? ""
+        close = try c.decodeIfPresent(Double.self, forKey: .close)
+        totalShare = try c.decodeIfPresent(Double.self, forKey: .totalShare) ?? 0
+        marketValue = try c.decodeIfPresent(Double.self, forKey: .marketValue) ?? 0
+        deltaShare1d = try c.decodeIfPresent(Double.self, forKey: .deltaShare1d)
+        deltaShare1dPct = try c.decodeIfPresent(Double.self, forKey: .deltaShare1dPct)
+        estNetFlow1d = try c.decodeIfPresent(Double.self, forKey: .estNetFlow1d)
+        deltaShare5dPct = try c.decodeIfPresent(Double.self, forKey: .deltaShare5dPct)
+        deltaShare20dPct = try c.decodeIfPresent(Double.self, forKey: .deltaShare20dPct)
+        sparkline10d = try c.decodeIfPresent([Double].self, forKey: .sparkline10d) ?? []
+        isAnomaly = try c.decodeIfPresent(Bool.self, forKey: .isAnomaly) ?? false
+        anomalyTags = try c.decodeIfPresent([String].self, forKey: .anomalyTags) ?? []
+        isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? true
+        isExcluded = try c.decodeIfPresent(Bool.self, forKey: .isExcluded) ?? false
+        earliestTradeDate = try c.decodeIfPresent(String.self, forKey: .earliestTradeDate)
+        backfillStartDate = try c.decodeIfPresent(String.self, forKey: .backfillStartDate)
+        syncStatus = try c.decodeIfPresent(String.self, forKey: .syncStatus) ?? "synced"
+        syncError = try c.decodeIfPresent(String.self, forKey: .syncError)
     }
 
     public func asETFBrief() -> ETFBrief {
@@ -839,15 +881,15 @@ public struct WatchETFItem: Codable, Sendable, Equatable, Hashable, Identifiable
     }
 }
 
-public struct WatchPoolSnapshot: Codable, Sendable, Equatable {
-    public let meta: WatchPoolMeta?
-    public let industries: [WatchIndustryItem]
-    public let etfs: [WatchETFItem]
+public struct MarketSnapshot: Codable, Sendable, Equatable {
+    public let meta: MarketMeta?
+    public let industries: [MarketIndustryItem]
+    public let etfs: [MarketETFItem]
 
     public init(
-        meta: WatchPoolMeta?,
-        industries: [WatchIndustryItem],
-        etfs: [WatchETFItem]
+        meta: MarketMeta?,
+        industries: [MarketIndustryItem],
+        etfs: [MarketETFItem]
     ) {
         self.meta = meta
         self.industries = industries
@@ -855,81 +897,63 @@ public struct WatchPoolSnapshot: Codable, Sendable, Equatable {
     }
 }
 
-public struct WatchETFLookupResult: Codable, Sendable, Equatable {
-    public let code: String
-    public let name: String
-    public let exchange: String
-    public let close: Double?
-    public let historyReady: Bool
-    public let inWatchPool: Bool
-    public let existingIndustry: String?
-    public let suggestedIndustry: String?
-
-    enum CodingKeys: String, CodingKey {
-        case code, name, exchange, close
-        case historyReady = "history_ready"
-        case inWatchPool = "in_watch_pool"
-        case existingIndustry = "existing_industry"
-        case suggestedIndustry = "suggested_industry"
-    }
-}
-
-public struct WatchMutationResponse: Codable, Sendable, Equatable {
+public struct MarketMutationResponse: Codable, Sendable, Equatable {
     public let ok: Bool?
     public let code: String?
     public let name: String?
     public let industry: String?
+    public let industryOverride: String?
+    public let isExcluded: Bool?
     public let syncStatus: String?
     public let backfillTriggered: Bool?
-    public let importedIndustries: Int?
-    public let importedEtfs: Int?
+    public let targetCount: Int?
+    public let startDate: String?
     public let taskId: Int?
     public let taskType: String?
     public let taskStatus: String?
 
     enum CodingKeys: String, CodingKey {
         case ok, code, name, industry
+        case industryOverride = "industry_override"
+        case isExcluded = "is_excluded"
         case syncStatus = "sync_status"
         case backfillTriggered = "backfill_triggered"
-        case importedIndustries = "imported_industries"
-        case importedEtfs = "imported_etfs"
+        case targetCount = "target_count"
+        case startDate = "start_date"
         case taskId = "task_id"
         case taskType = "task_type"
         case taskStatus = "task_status"
     }
 }
 
-// MARK: - 历史数据范围 & 常用 ETF 行业目录
+// MARK: - 历史数据回补范围 & 常用 ETF 行业目录
 
-public enum WatchHistoryRange: String, CaseIterable, Identifiable, Sendable {
-    case oneMonth = "近一个月"
-    case threeMonths = "近三个月"
-    case sixMonths = "近六个月"
-    case oneYear = "近一年"
-    case threeYears = "近三年"
-    case all = "全部"
+public enum MarketBackfillRange: String, CaseIterable, Identifiable, Sendable {
+    case threeMonths = "近3个月"
+    case sixMonths = "近6个月"
+    case oneYear = "近1年"
+    case threeYears = "近3年"
+    case fiveYears = "近5年"
     case custom = "自定义"
 
     public var id: String { rawValue }
     public var title: String { rawValue }
 
-    public static let minDateString = "2016-01-01"
+    public static let minDateString = "2010-01-01"
 
-    public static var minDate2016: Date {
+    public static var minDate: Date {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
-        let comps = DateComponents(year: 2016, month: 1, day: 1)
-        return cal.date(from: comps) ?? Date(timeIntervalSince1970: 1451577600)
+        let comps = DateComponents(year: 2010, month: 1, day: 1)
+        return cal.date(from: comps) ?? Date(timeIntervalSince1970: 1262275200)
     }
 
     public func defaultDate(referenceDate: Date = Date()) -> Date {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
-        let minD = Self.minDate2016
+        let minD = Self.minDate
         let candidate: Date
         switch self {
-        case .oneMonth:
-            candidate = cal.date(byAdding: .month, value: -1, to: referenceDate) ?? referenceDate
         case .threeMonths:
             candidate = cal.date(byAdding: .month, value: -3, to: referenceDate) ?? referenceDate
         case .sixMonths:
@@ -938,10 +962,10 @@ public enum WatchHistoryRange: String, CaseIterable, Identifiable, Sendable {
             candidate = cal.date(byAdding: .year, value: -1, to: referenceDate) ?? referenceDate
         case .threeYears:
             candidate = cal.date(byAdding: .year, value: -3, to: referenceDate) ?? referenceDate
-        case .all:
-            candidate = minD
+        case .fiveYears:
+            candidate = cal.date(byAdding: .year, value: -5, to: referenceDate) ?? referenceDate
         case .custom:
-            candidate = cal.date(byAdding: .year, value: -1, to: referenceDate) ?? minD
+            candidate = cal.date(byAdding: .year, value: -3, to: referenceDate) ?? minD
         }
         return max(candidate, minD)
     }
@@ -952,7 +976,7 @@ public enum WatchHistoryRange: String, CaseIterable, Identifiable, Sendable {
         df.calendar = Calendar(identifier: .gregorian)
         df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
         let rawDate: Date = switch self {
-        case .custom: max(customDate, Self.minDate2016)
+        case .custom: max(customDate, Self.minDate)
         default: defaultDate(referenceDate: referenceDate)
         }
         let formatted = df.string(from: rawDate)

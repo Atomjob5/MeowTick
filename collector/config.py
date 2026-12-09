@@ -62,6 +62,8 @@ TDX_DAILY_PACKAGE_ENABLED = os.environ.get("TDX_DAILY_PACKAGE_ENABLED", "true").
 EM_MIN_INTERVAL = float(os.environ.get("EM_MIN_INTERVAL", "1.0"))
 RUN_BUDGET_SEC = int(os.environ.get("RUN_BUDGET_SEC", 18 * 60))
 DEFAULT_START_DATE = "2016-01-01"
+MARKET_DEFAULT_LOOKBACK_DAYS = int(os.environ.get("MARKET_DEFAULT_LOOKBACK_DAYS", "365"))
+MARKET_BACKFILL_BATCH_SIZE = int(os.environ.get("MARKET_BACKFILL_BATCH_SIZE", "80"))
 MIN_DAILY_POINTS = 5
 
 # ------------------------------------------------------------------
@@ -71,7 +73,8 @@ TASK_TYPES = (
     "daily_sync",
     "holder_sync",
     "etf_sync",
-    "watch_pool_sync",
+    "market_daily_sync",
+    "market_backfill_sync",
     "full_init",
     "deep_history_sync",
 )
@@ -82,13 +85,17 @@ TASK_TYPE_ALIASES = {
     "init": "full_init",
     "deep": "deep_history_sync",
     "holders": "holder_sync",
-    "watch": "watch_pool_sync",
+    "market": "market_daily_sync",
+    "market_backfill": "market_backfill_sync",
+    "watch": "market_daily_sync",
+    "watch_pool_sync": "market_daily_sync",
 }
 
 TASK_PRIORITIES = {
     "etf_sync": 10,
+    "market_backfill_sync": 20,
     "daily_sync": 50,
-    "watch_pool_sync": 60,
+    "market_daily_sync": 55,
     "holder_sync": 70,
     "full_init": 80,
     "deep_history_sync": 90,

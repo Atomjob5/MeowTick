@@ -41,7 +41,7 @@ private struct PreparedTrendsData {
 
 struct TrendsView: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
@@ -57,19 +57,19 @@ struct TrendsView: View {
     @State private var isLoading = false
     @State private var loadGeneration = 0
 
-    private var isWatchMode: Bool {
-        prefs.workspaceMode == .watchPool
+    private var isMarketMode: Bool {
+        prefs.workspaceMode == .etfMarket
     }
 
     private var availableIndustries: [IndustryItem] {
-        isWatchMode ? watchStore.industryItems : store.snapshot.industries
+        isMarketMode ? marketStore.industryItems : store.snapshot.industries
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 headerBar
-                if !isWatchMode {
+                if !isMarketMode {
                     modeSegmented
                 }
                 industryPickerStrip
@@ -79,8 +79,8 @@ struct TrendsView: View {
                     dates: preparedData.dates,
                     pointMap: preparedData.pointMap,
                     scrub: scrub,
-                    isWatchMode: isWatchMode,
-                    isHolderPeriodsMode: !isWatchMode && mode == .holderPeriods
+                    isMarketMode: isMarketMode,
+                    isHolderPeriodsMode: !isMarketMode && mode == .holderPeriods
                 )
             }
             .padding(.horizontal, 18)
@@ -101,7 +101,7 @@ struct TrendsView: View {
                 selectedIndustries = normalized
                 return
             }
-            if isWatchMode && mode != .dailyShare {
+            if isMarketMode && mode != .dailyShare {
                 mode = .dailyShare
                 return
             }
@@ -124,8 +124,8 @@ struct TrendsView: View {
                 .font(.system(size: 26, weight: .bold, design: .rounded))
                 .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
             Spacer()
-            if isWatchMode {
-                Text("ETF 关注 · 行业总份额")
+            if isMarketMode {
+                Text("ETF 市场 · 行业总份额")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                     .padding(.horizontal, 10)
@@ -178,7 +178,7 @@ struct TrendsView: View {
 
     private var chartCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if isWatchMode || mode == .dailyShare {
+            if isMarketMode || mode == .dailyShare {
                 HStack(spacing: 8) {
                     HStack(spacing: 0) {
                         ForEach(ResampleFreq.allCases) { f in
@@ -209,7 +209,7 @@ struct TrendsView: View {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 210)
             } else if preparedData.indexedPts.isEmpty {
-                if isWatchMode || mode == .dailyShare {
+                if isMarketMode || mode == .dailyShare {
                     Text("暂无日频总份额数据")
                         .font(.system(size: 12.5))
                         .foregroundStyle(MeowTheme.ink3(scheme))
@@ -225,7 +225,7 @@ struct TrendsView: View {
                 multiLineChartView(data: preparedData)
             }
 
-            if isWatchMode || mode == .dailyShare {
+            if isMarketMode || mode == .dailyShare {
                 ChartRangeBar(selection: $range)
             }
         }
@@ -346,7 +346,7 @@ struct TrendsView: View {
         let targetIndustries = selectedIndustries
         let targetMode = mode
         let targetRange = range
-        let targetWatchMode = isWatchMode
+        let targetMarketMode = isMarketMode
 
         guard !targetIndustries.isEmpty else {
             preparedData = .empty
@@ -360,12 +360,12 @@ struct TrendsView: View {
             }
         }
 
-        if targetWatchMode || targetMode == .dailyShare {
+        if targetMarketMode || targetMode == .dailyShare {
             var nextMap: [String: [IndustryDailyPoint]] = [:]
             for ind in targetIndustries {
                 if Task.isCancelled || loadGeneration != generation { return }
-                if targetWatchMode {
-                    nextMap[ind] = await watchStore.loadIndustryDailyTrends(industry: ind, range: targetRange)
+                if targetMarketMode {
+                    nextMap[ind] = await marketStore.loadIndustryDailyTrends(industry: ind, range: targetRange)
                 } else {
                     nextMap[ind] = await store.loadIndustryDailyTrends(industry: ind, range: targetRange)
                 }
@@ -385,7 +385,7 @@ struct TrendsView: View {
         let activeSet = Set(activeIndustries)
         var pts: [ChartSeriesPoint] = []
 
-        if isWatchMode || mode == .dailyShare {
+        if isMarketMode || mode == .dailyShare {
             for ind in activeIndustries {
                 var dedupedRaw: [(String, Double)] = []
                 var indexByDate: [String: Int] = [:]
@@ -497,7 +497,7 @@ struct TrendsView: View {
 
 private struct TrendsSummaryListCard: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
 
@@ -505,7 +505,7 @@ private struct TrendsSummaryListCard: View {
     let dates: [String]
     let pointMap: [String: [String: Double]]
     let scrub: ChartScrubState
-    let isWatchMode: Bool
+    let isMarketMode: Bool
     let isHolderPeriodsMode: Bool
 
     var body: some View {
@@ -517,7 +517,7 @@ private struct TrendsSummaryListCard: View {
 
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(selectedIndustries.enumerated()), id: \.element) { idx, indName in
-                let item = isWatchMode ? watchStore.industryItem(named: indName) : store.industryItem(named: indName)
+                let item = isMarketMode ? marketStore.industryItem(named: indName) : store.industryItem(named: indName)
                 if let item {
                     if idx > 0 {
                         Divider().overlay(MeowTheme.hairline(scheme, style: themeStyle)).padding(.horizontal, 15)
@@ -545,7 +545,7 @@ private struct TrendsSummaryListCard: View {
                                 Text(CNFormatter.formatShares(item.totalShare))
                                     .meowNumeric(13.5, weight: .semibold)
                                     .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
-                                Text("\(isWatchMode ? "占关注池" : "国家队占比") \(CNFormatter.formatPercent(item.ntRatio))")
+                                Text("\(isMarketMode ? "占市场" : "国家队占比") \(CNFormatter.formatPercent(item.ntRatio))")
                                     .meowNumeric(11, weight: .medium)
                                     .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                             }

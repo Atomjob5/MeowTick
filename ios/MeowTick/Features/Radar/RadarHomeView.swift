@@ -2,14 +2,14 @@ import SwiftUI
 
 struct RadarHomeView: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(DeepLinkRouter.self) private var router
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
 
-    private var isWatchMode: Bool {
-        prefs.workspaceMode == .watchPool
+    private var isMarketMode: Bool {
+        prefs.workspaceMode == .etfMarket
     }
 
     var body: some View {
@@ -19,7 +19,7 @@ struct RadarHomeView: View {
             LazyVStack(alignment: .leading, spacing: 16) {
                 topBar(mode: $bindablePrefs.workspaceMode)
 
-                if !isWatchMode,
+                if !isMarketMode,
                    case let .offlineCached(reason) = store.syncState,
                    SupabaseConfig.current().isConfigured {
                     offlineBanner(reason: reason)
@@ -27,18 +27,18 @@ struct RadarHomeView: View {
 
                 MorningMistHeroCard()
 
-                if isWatchMode && watchStore.snapshot.industries.isEmpty {
-                    watchPoolEmptyCard
+                if isMarketMode && marketStore.activeIndustries.isEmpty {
+                    marketEmptyCard
                 } else {
-                    let anomalies = isWatchMode ? watchStore.anomalyIndustries : store.anomalyIndustries
+                    let anomalies = isMarketMode ? marketStore.anomalyIndustries : store.anomalyIndustries
                     if !anomalies.isEmpty {
-                        AnomalyStoryRail(industries: anomalies, isWatchPool: isWatchMode) { industryName in
+                        AnomalyStoryRail(industries: anomalies, isMarketMode: isMarketMode) { industryName in
                             router.radarPath.append(RadarRoute.industry(industryName))
                         }
                     }
 
-                    let allRows = isWatchMode
-                        ? watchStore.sortedIndustries(sort: store.industrySortOption, metric: store.industryDeltaMetric)
+                    let allRows = isMarketMode
+                        ? marketStore.sortedIndustries(sort: store.industrySortOption, metric: store.industryDeltaMetric)
                         : store.sortedFilteredIndustries
                     let topRows = Array(allRows.prefix(5))
 
@@ -77,7 +77,7 @@ struct RadarHomeView: View {
                             } label: {
                                 IndustryRowCard(
                                     row: row,
-                                    isFiltered: !isWatchMode && store.selectedInstitution != .all,
+                                    isFiltered: !isMarketMode && store.selectedInstitution != .all,
                                     deltaMetric: store.industryDeltaMetric
                                 )
                             }
@@ -93,18 +93,18 @@ struct RadarHomeView: View {
         .background(MeowTheme.bgCanvas(scheme, style: themeStyle).ignoresSafeArea())
         .navigationBarHidden(true)
         .refreshable {
-            if isWatchMode {
-                async let w: Void = watchStore.refresh()
+            if isMarketMode {
+                async let m: Void = marketStore.refresh()
                 async let r: Void = store.refresh(forceFull: false)
-                _ = await (w, r)
+                _ = await (m, r)
             } else {
                 await store.refresh(forceFull: true)
             }
         }
         .sensoryFeedback(
             .impact(flexibility: .soft),
-            trigger: isWatchMode
-                ? (watchStore.snapshot.meta?.generatedAtIso ?? "")
+            trigger: isMarketMode
+                ? (marketStore.snapshot.meta?.generatedAtIso ?? "")
                 : (store.snapshot.meta?.generatedAtIso ?? "")
         )
     }
@@ -154,13 +154,13 @@ struct RadarHomeView: View {
         .padding(.bottom, 2)
     }
 
-    private var watchPoolEmptyCard: some View {
+    private var marketEmptyCard: some View {
         VStack(spacing: 12) {
             CatEarRadarIcon(size: 40, color: MeowTheme.accent(scheme, style: themeStyle), lineWidth: 1.8)
-            Text("还没有配置关注池行业")
+            Text("等待全市场 ETF 数据初始化")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
-            Text("前往「设置 → ETF 关注维护」可从国家队行业批量导入，或单笔新建行业并添加任意 ETF 代码。")
+            Text("系统每日盘后自动采集全市场 ETF（已剔除货币与债券 ETF）。你也可以前往「采集日志」手动触发全市场同步。")
                 .font(.system(size: 12.5))
                 .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                 .multilineTextAlignment(.center)
@@ -168,12 +168,9 @@ struct RadarHomeView: View {
 
             HStack(spacing: 10) {
                 Button {
-                    router.selectedTab = .settings
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        router.settingsPath.append(RadarRoute.watchIndustriesManage)
-                    }
+                    Task { await marketStore.refresh() }
                 } label: {
-                    Text("行业维护")
+                    Text("刷新数据")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
@@ -185,10 +182,10 @@ struct RadarHomeView: View {
                 Button {
                     router.selectedTab = .settings
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        router.settingsPath.append(RadarRoute.watchETFsManage)
+                        router.settingsPath.append(RadarRoute.collectorLogs)
                     }
                 } label: {
-                    Text("ETF 维护")
+                    Text("采集日志")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                         .padding(.horizontal, 16)
@@ -271,7 +268,7 @@ struct IndustrySortMenu: View {
     @Environment(\.radarThemeStyle) private var themeStyle
 
     private func displayTitle(for option: IndustrySortOption) -> String {
-        if prefs.workspaceMode == .watchPool {
+        if prefs.workspaceMode == .etfMarket {
             return option == .marketValue ? "按行业规模排序" : "按行业增量排序"
         }
         return option.title
@@ -357,7 +354,7 @@ struct IndustryDeltaMetricToggle: View {
 
 struct AllIndustriesView: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(DeepLinkRouter.self) private var router
     @Environment(\.colorScheme) private var scheme
@@ -379,11 +376,11 @@ struct AllIndustriesView: View {
     @State private var displayMode: DisplayMode = .list
 
     var body: some View {
-        let isWatch = prefs.workspaceMode == .watchPool
-        let rows = isWatch
-            ? watchStore.sortedIndustries(sort: store.industrySortOption, metric: store.industryDeltaMetric)
+        let isMarket = prefs.workspaceMode == .etfMarket
+        let rows = isMarket
+            ? marketStore.sortedIndustries(sort: store.industrySortOption, metric: store.industryDeltaMetric)
             : store.sortedFilteredIndustries
-        let isFiltered = !isWatch && store.selectedInstitution != .all
+        let isFiltered = !isMarket && store.selectedInstitution != .all
 
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {

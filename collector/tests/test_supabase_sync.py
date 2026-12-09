@@ -127,18 +127,18 @@ def test_succeeded_today_and_dry_run():
     assert dry.has_collector_runs() is False
 
 
-def test_watch_pool_rpc_and_backfill_dry_run(monkeypatch):
+def test_market_rpc_and_backfill_dry_run(monkeypatch):
     fake_sess = _FakeSession([
-        _FakeResp(200, payload=[{"code": "588000", "industry": "科创宽基", "sync_status": "pending_backfill"}], text="[...]"),
+        _FakeResp(200, payload=[{"code": "588000", "industry": "宽基", "sync_status": "pending_backfill"}], text="[...]"),
         _FakeResp(200, payload={"num_etfs": 1, "num_industries": 1, "total_market_value": 100.0}, text="{...}"),
     ])
     store = SupabaseStore(url="https://demo.supabase.co", service_role_key="secret", session=fake_sess)
-    watch = store.get_watch_etfs()
-    assert len(watch) == 1 and watch[0]["code"] == "588000"
-    res = store.call_rpc("recompute_watch_aggregates")
+    market = store.get_market_etfs()
+    assert len(market) == 1 and market[0]["code"] == "588000"
+    res = store.call_rpc("recompute_market_aggregates")
     assert res["num_etfs"] == 1
     _, rpc_url, _ = fake_sess.calls[1]
-    assert rpc_url == "https://demo.supabase.co/rest/v1/rpc/recompute_watch_aggregates"
+    assert rpc_url == "https://demo.supabase.co/rest/v1/rpc/recompute_market_aggregates"
 
     monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-27", {"588000": {"name": "科创50ETF", "share": 1e9}}))
     monkeypatch.setattr(collect, "collect_prices", lambda etfs, beg="0", cap_date=None: {"588000": [["2026-11-27", 1.084]]})
@@ -146,22 +146,108 @@ def test_watch_pool_rpc_and_backfill_dry_run(monkeypatch):
     assert collect.run_backfill_codes(["588000", "bad", "588000"], start_date="2026-11-20", dry_run=True) is True
 
 
-def test_clamp_start_date_and_per_etf_backfill_range(monkeypatch):
+def test_market_sync_filters_bond_money_and_preserves_overrides(monkeypatch):
+    from industry import is_bond_or_money_etf
+
+    assert is_bond_or_money_etf("511990", "华宝添益") is True
+    assert is_bond_or_money_etf("511090", "30年国债ETF") is True
+    assert is_bond_or_money_etf("159650", "国开ETF", "中证0-3年国开债") is True
+    assert is_bond_or_money_etf("510300", "沪深300ETF", "沪深300") is False
+    assert is_bond_or_money_etf("159915", "创业板ETF", "创业板指") is False
+
+    class _FakeMarketStore:
+        def __init__(self):
+            self.upserted_inds = []
+            self.upserted_etfs = []
+            self.upserted_daily = []
+            self.rpcs = []
+
+        def get_market_etfs(self):
+            return [
+                {
+                    "code": "510300",
+                    "name": "300ETF",
+                    "exchange": "sh",
+                    "auto_industry": "宽基",
+                    "industry_override": "核心宽基",
+                    "industry": "核心宽基",
+                    "is_active": True,
+                    "is_excluded": False,
+                    "earliest_trade_date": "2025-11-27",
+                    "sync_status": "synced",
+                },
+                {
+                    "code": "159999",
+                    "name": "手工排除ETF",
+                    "exchange": "sz",
+                    "auto_industry": "其他主题",
+                    "industry_override": None,
+                    "industry": "其他主题",
+                    "is_active": True,
+                    "is_excluded": True,
+                    "sync_status": "synced",
+                },
+            ]
+
+        def get_market_industries(self):
+            return [{"industry": "核心宽基"}]
+
+        def upsert_market_industries(self, rows):
+            self.upserted_inds.extend(rows)
+            return len(rows)
+
+        def upsert_market_etfs(self, rows):
+            self.upserted_etfs.extend(rows)
+            return len(rows)
+
+        def upsert_daily_series(self, rows):
+            self.upserted_daily.extend(rows)
+            return len(rows)
+
+        def call_rpc(self, name, payload=None):
+            self.rpcs.append(name)
+            return {"num_etfs": 2}
+
+    st = _FakeMarketStore()
+    monkeypatch.setattr(collect.S, "fetch_tdx_daily_closes", lambda td: {"510300": 4.12, "159915": 2.35})
+    cnt = collect.sync_market_etfs(
+        st,
+        "2026-11-27",
+        sse_map={
+            "510300": {"name": "沪深300ETF", "share": 5e10},
+            "511990": {"name": "华宝添益", "share": 2e10},
+        },
+        sz_map={
+            "159915": {"name": "创业板ETF", "share": 3e10},
+            "159999": {"name": "手工排除ETF", "share": 1e9},
+        },
+    )
+    assert cnt == 3  # 511990 filtered out
+    assert st.rpcs == ["recompute_market_aggregates"]
+    by_code = {r["code"]: r for r in st.upserted_etfs}
+    assert "511990" not in by_code
+    assert by_code["510300"]["industry"] == "核心宽基"
+    assert by_code["510300"]["industry_override"] == "核心宽基"
+    assert by_code["159999"]["is_excluded"] is True
+    assert by_code["159915"]["sync_status"] == "pending_backfill"
+    assert by_code["159915"]["backfill_start_date"] == "2025-11-27"
+
+
+def test_clamp_start_date_and_market_backfill_sync(monkeypatch):
     assert collect._clamp_start_date("2010-05-01") == "2016-01-01"
     assert collect._clamp_start_date("2016-01-01") == "2016-01-01"
     assert collect._clamp_start_date("2025-06-01") == "2025-06-01"
     assert collect._clamp_start_date("invalid") == "2016-01-01"
     assert collect._clamp_start_date(None) == "2016-01-01"
 
-    captured_begs = []
     captured_starts = []
 
-    class _FakeWatchStore:
-        def get_watch_etfs(self):
-            return [
-                {"code": "159516", "exchange": "sz", "sync_status": "pending_backfill", "backfill_start_date": "2025-10-28"},
-                {"code": "588000", "exchange": "sh", "sync_status": "pending_backfill", "backfill_start_date": "2012-01-01"},
-            ]
+    class _FakeBackfillStore:
+        def get_meta(self):
+            return {"trade_date": "2026-11-27"}
+
+        def get_market_etfs(self):
+            return [{"code": "159516", "industry": "半导体电子", "is_active": True, "is_excluded": False}]
 
         def get_series_for_codes(self, codes, since_date=None):
             return ({c: {} for c in codes}, {c: {} for c in codes})
@@ -170,17 +256,15 @@ def test_clamp_start_date_and_per_etf_backfill_range(monkeypatch):
             return len(rows)
 
         def call_rpc(self, name, payload=None):
-            return {"num_etfs": 2}
+            return {"num_etfs": 1}
 
-    monkeypatch.setattr(collect, "collect_prices", lambda etfs, beg="0", cap_date=None: (captured_begs.append(beg), {r["code"]: [["2026-11-27", 1.0]] for r in etfs})[1])
+    monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-27", {}))
+    monkeypatch.setattr(collect, "collect_prices", lambda etfs, beg="0", cap_date=None: {r["code"]: [["2026-11-27", 1.0]] for r in etfs})
     monkeypatch.setattr(collect, "backfill_share_history", lambda etfs, td, sd, existing_by_code=None: (captured_starts.append(sd), {r["code"]: [["2026-11-27", 1e8]] for r in etfs})[1])
 
-    cnt = collect.sync_watch_pool(_FakeWatchStore(), "2026-11-27", only_pending=True)
-    assert cnt == 2
-    assert captured_starts == ["2016-01-01", "2025-10-28"]
-    assert captured_begs == ["20160101", "20251028"]
-
-    captured_starts.clear()
-    monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-27", {}))
-    assert collect.run_backfill_codes(["159516"], start_date="2014-03-01", dry_run=True) is True
-    assert captured_starts == ["2016-01-01"]
+    assert collect.execute_market_backfill_sync(
+        _FakeBackfillStore(),
+        payload={"scope": "industry", "industry": "半导体电子", "start_date": "2023-11-27"},
+        task={"id": 88},
+    ) is True
+    assert captured_starts == ["2023-11-27"]

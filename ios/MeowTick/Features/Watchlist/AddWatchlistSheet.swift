@@ -3,7 +3,7 @@ import SwiftData
 
 struct AddWatchlistSheet: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -18,8 +18,8 @@ struct AddWatchlistSheet: View {
         for e in store.snapshot.etfBriefs {
             if seen.insert(e.code).inserted { out.append(e) }
         }
-        for w in watchStore.snapshot.etfs {
-            if seen.insert(w.code).inserted { out.append(w.asETFBrief()) }
+        for m in marketStore.snapshot.etfs {
+            if seen.insert(m.code).inserted { out.append(m.asETFBrief()) }
         }
         return out
     }
@@ -49,7 +49,9 @@ struct AddWatchlistSheet: View {
                                     .meowNumeric(12, weight: .medium)
                                     .foregroundStyle(MeowTheme.ink3(scheme))
                             }
-                            Text("\(etf.industry) · 国家队占比 \(CNFormatter.formatPercent(etf.ntRatio))")
+                            Text(etf.ntRatio > 0
+                                ? "\(etf.industry) · 国家队占比 \(CNFormatter.formatPercent(etf.ntRatio))"
+                                : "\(etf.industry) · 规模 \(CNFormatter.formatYuan(etf.ntValue))")
                                 .meowNumeric(11.5, weight: .medium)
                                 .foregroundStyle(MeowTheme.ink2(scheme))
                         }

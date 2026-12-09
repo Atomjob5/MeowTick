@@ -6,7 +6,7 @@ struct AnomalyStoryRail: View {
     @Environment(\.radarThemeStyle) private var themeStyle
 
     let industries: [IndustryItem]
-    var isWatchPool: Bool = false
+    var isMarketMode: Bool = false
     let onSelectIndustry: (String) -> Void
 
     var body: some View {
@@ -50,7 +50,7 @@ struct AnomalyStoryRail: View {
             scheme: scheme
         )
         let headlineText: String = {
-            if isWatchPool, let flow = item.estNetFlow1d {
+            if isMarketMode, let flow = item.estNetFlow1d {
                 return CNFormatter.formatYuan(flow, signed: true)
             }
             if let d1 = item.deltaShare1d {
@@ -81,7 +81,7 @@ struct AnomalyStoryRail: View {
                 .foregroundStyle(deltaColor)
                 .lineLimit(1)
 
-            Text("\(isWatchPool ? "规模占比" : "占比") \(CNFormatter.formatPercent(item.ntRatio, decimals: 1)) · \(CNFormatter.formatYuan(item.ntValue))")
+            Text("\(isMarketMode ? "规模占比" : "占比") \(CNFormatter.formatPercent(item.ntRatio, decimals: 1)) · \(CNFormatter.formatYuan(item.ntValue))")
                 .meowNumeric(11, weight: .medium)
                 .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                 .lineLimit(1)

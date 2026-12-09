@@ -2,25 +2,25 @@ import SwiftUI
 
 struct MorningMistHeroCard: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
 
     var body: some View {
         @Bindable var bindableStore = store
-        let isWatch = prefs.workspaceMode == .watchPool
-        let totalValue: Double = isWatch
-            ? (watchStore.snapshot.meta?.totalMarketValue ?? 0)
+        let isMarket = prefs.workspaceMode == .etfMarket
+        let totalValue: Double = isMarket
+            ? (marketStore.snapshot.meta?.totalMarketValue ?? 0)
             : store.heroSummary.totalValue
-        let netFlow1d: Double = isWatch
-            ? (watchStore.snapshot.meta?.netFlow1dYuan ?? 0)
+        let netFlow1d: Double = isMarket
+            ? (marketStore.snapshot.meta?.netFlow1dYuan ?? 0)
             : store.heroSummary.netFlow1d
-        let etfCount: Int = isWatch
-            ? (watchStore.snapshot.meta?.numEtfs ?? watchStore.snapshot.etfs.count)
+        let etfCount: Int = isMarket
+            ? (marketStore.snapshot.meta?.numEtfs ?? marketStore.snapshot.etfs.count)
             : store.heroSummary.etfCount
-        let industryCount: Int = isWatch
-            ? (watchStore.snapshot.meta?.numIndustries ?? watchStore.snapshot.industries.count)
+        let industryCount: Int = isMarket
+            ? (marketStore.snapshot.meta?.numIndustries ?? marketStore.activeIndustries.count)
             : store.heroSummary.industryCount
 
         let parts = CNFormatter.splitYuanParts(totalValue)
@@ -37,7 +37,7 @@ struct MorningMistHeroCard: View {
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center) {
-                Text(isWatch ? "关注 ETF 基金总规模" : "国家队 ETF 持仓总市值")
+                Text(isMarket ? "全市场 ETF 基金总规模" : "国家队 ETF 持仓总市值")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
 
@@ -84,17 +84,17 @@ struct MorningMistHeroCard: View {
                 Rectangle()
                     .fill(MeowTheme.hairline(scheme, style: themeStyle))
                     .frame(width: 1, height: 10)
-                if isWatch {
-                    Text("\(CNFormatter.shortDate(watchStore.snapshot.meta?.tradeDate)) 盘后口径")
+                if isMarket {
+                    Text("\(CNFormatter.shortDate(marketStore.snapshot.meta?.tradeDate)) 盘后口径")
                 } else {
                     Text("\(store.snapshot.meta?.reportDate ?? "--") 报")
                 }
             }
             .meowNumeric(11.5, weight: .medium)
             .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
-            .padding(.bottom, isWatch ? 2 : 13)
+            .padding(.bottom, isMarket ? 2 : 13)
 
-            if !isWatch {
+            if !isMarket {
                 // Embedded single-row institution switcher
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {

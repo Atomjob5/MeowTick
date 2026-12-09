@@ -81,10 +81,10 @@ def test_task_runner_enqueue_auto_schedule_and_list_pending(monkeypatch, tmp_pat
         def has_succeeded_task_today(self, task_type, today_prefix, require_new_trading_day=False):
             return False
 
-        def get_watch_etfs(self):
+        def get_market_etfs(self):
             return [
-                {"code": "159516", "sync_status": "pending_backfill", "backfill_start_date": "2025-01-01"},
-                {"code": "510300", "sync_status": "synced", "backfill_start_date": None},
+                {"code": "159516", "is_active": True, "is_excluded": False, "sync_status": "pending_backfill", "backfill_start_date": "2025-01-01", "market_value": 1e9},
+                {"code": "510300", "is_active": True, "is_excluded": False, "sync_status": "synced", "backfill_start_date": None, "market_value": 5e10},
             ]
 
         def enqueue_task(self, task_type, payload=None, trigger_source="schedule", priority=50, dedupe_key=None, max_attempts=3):
@@ -122,8 +122,8 @@ def test_task_runner_enqueue_auto_schedule_and_list_pending(monkeypatch, tmp_pat
 
     store = _MockQueueStore()
     added = task_runner.auto_enqueue_scheduled_tasks(store, trigger_source="schedule")
-    assert [t["task_type"] for t in added] == ["daily_sync", "holder_sync", "etf_sync"]
-    assert added[2]["payload_json"] == {"codes": ["159516"], "start_date": "2025-01-01"}
+    assert [t["task_type"] for t in added] == ["daily_sync", "holder_sync", "market_backfill_sync"]
+    assert added[2]["payload_json"] == {"scope": "batch", "codes": ["159516"], "start_date": "2025-01-01"}
 
     # Re-running auto_enqueue deduplicates cleanly
     added_again = task_runner.auto_enqueue_scheduled_tasks(store, trigger_source="schedule")
@@ -131,7 +131,7 @@ def test_task_runner_enqueue_auto_schedule_and_list_pending(monkeypatch, tmp_pat
     assert [t["id"] for t in added_again] == [1, 2, 3]
 
     pending = task_runner.list_pending_and_report(store)
-    assert [p["task_type"] for p in pending] == ["etf_sync", "daily_sync", "holder_sync"]
+    assert [p["task_type"] for p in pending] == ["market_backfill_sync", "daily_sync", "holder_sync"]
     output_text = out_file.read_text(encoding="utf-8")
     assert "pending_count=3" in output_text
     assert "task_ids=3,1,2" in output_text
@@ -165,13 +165,13 @@ def test_task_runner_run_handles_retry_exhaustion_and_exception(monkeypatch):
         def has_succeeded_task_today(self, task_type, today_prefix, require_new_trading_day=False):
             return False
 
-        def update_watch_etf_sync_error(self, code, sync_status, sync_error=None):
+        def update_market_etf_sync_error(self, code, sync_status, sync_error=None):
             self.sync_errors.append((code, sync_status, sync_error))
 
     tasks = [
         {"id": 1, "task_type": "daily_sync", "status": "pending", "payload_json": {}, "attempt_count": 0, "max_attempts": 3, "warnings_json": []},
         {"id": 2, "task_type": "etf_sync", "status": "pending", "payload_json": {"codes": ["510300"]}, "attempt_count": 2, "max_attempts": 3, "warnings_json": []},
-        {"id": 3, "task_type": "watch_pool_sync", "status": "pending", "payload_json": {}, "attempt_count": 2, "max_attempts": 3, "warnings_json": []},
+        {"id": 3, "task_type": "market_daily_sync", "status": "pending", "payload_json": {}, "attempt_count": 2, "max_attempts": 3, "warnings_json": []},
         {"id": 4, "task_type": "holder_sync", "status": "pending", "payload_json": {}, "attempt_count": 0, "max_attempts": 3, "warnings_json": []},
     ]
     store = _InMemStore(tasks)
@@ -199,7 +199,7 @@ def test_task_runner_run_handles_retry_exhaustion_and_exception(monkeypatch):
 
     monkeypatch.setitem(collect.TASK_EXECUTORS, "daily_sync", fake_daily)
     monkeypatch.setitem(collect.TASK_EXECUTORS, "etf_sync", fake_etf)
-    monkeypatch.setitem(collect.TASK_EXECUTORS, "watch_pool_sync", fake_watch)
+    monkeypatch.setitem(collect.TASK_EXECUTORS, "market_daily_sync", fake_watch)
     monkeypatch.setitem(collect.TASK_EXECUTORS, "holder_sync", fake_holder)
 
     # Note: fake_daily requeues task 1 to pending; run with max_tasks=4 stops after claiming all 4
@@ -278,14 +278,26 @@ def test_split_executors_daily_holder_etf_and_stats_isolation(monkeypatch):
         def sync_full_snapshot(self, meta_row, industry_rows, etf_rows):
             self.snapshots += 1
 
-        def get_watch_etfs(self):
-            return [{"code": "159516", "exchange": "sz", "sync_status": "synced"}]
+        def get_market_etfs(self):
+            return [{"code": "159516", "exchange": "sz", "sync_status": "synced", "is_active": True, "is_excluded": False}]
+
+        def get_market_industries(self):
+            return []
+
+        def upsert_market_industries(self, rows):
+            return len(rows)
+
+        def upsert_market_etfs(self, rows):
+            return len(rows)
+
+        def enqueue_task(self, *args, **kwargs):
+            return {"id": 999}
 
         def call_rpc(self, name, payload=None):
             return {"num_etfs": 1}
 
-    szse_called = []
-    monkeypatch.setattr(collect.S, "fetch_szse_list", lambda: (szse_called.append(True), {})[1])
+    monkeypatch.setattr(collect.S, "fetch_szse_list", lambda: {"159516": {"name": "半导体设备ETF", "share": 1e9}})
+    monkeypatch.setattr(collect.S, "fetch_tdx_daily_closes", lambda td: {"510300": 4.1, "159516": 1.2})
     monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-30", {"510300": {"name": "300ETF", "share": 5.1e10}}))
 
     def fake_prices(etfs, beg="0", cap_date=None):
@@ -305,12 +317,10 @@ def test_split_executors_daily_holder_etf_and_stats_isolation(monkeypatch):
     st = _SplitStore()
     res = collect.execute_daily_sync(st, payload={}, task={"id": 50})
     assert res is True
-    assert szse_called == []  # daily_sync 不再刷 40 页 SZSE 列表
     assert st.snapshots == 1
     meta = collect.get_run_result()
     assert meta["stats"]["price_ok"] == 1
-    assert meta["stats"]["watch_price_ok"] == 1
-    assert meta["stats"]["watch_etfs_synced"] == 1
+    assert meta["stats"]["market_etfs_synced"] == 2
 
     # holder_sync checks report dates and short-circuits if no new report
     monkeypatch.setattr(collect.S, "fetch_report_dates", lambda code: ["2025-12-31"])
@@ -327,10 +337,10 @@ def test_split_executors_daily_holder_etf_and_stats_isolation(monkeypatch):
     assert sse_called == []
     assert collect.get_run_result()["trade_date"] == "2026-11-30"
 
-    # watch_pool_sync uses SZSE fallback when SSE is unreachable
-    res_w = collect.execute_watch_pool_sync(st, payload={"only_pending": False}, task={"id": 53})
+    # market_daily_sync uses SZSE fallback when SSE is unreachable
+    res_w = collect.execute_market_daily_sync(st, payload={}, task={"id": 53})
     assert res_w is True
-    assert collect.get_run_result()["stats"]["watch_etfs_synced"] == 1
+    assert collect.get_run_result()["stats"]["market_etfs_synced"] == 1
     assert collect.get_run_result()["trade_date"] == "2026-11-30"
 
 

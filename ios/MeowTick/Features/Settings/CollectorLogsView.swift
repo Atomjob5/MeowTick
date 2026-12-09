@@ -5,7 +5,7 @@ import UIKit
 
 struct CollectorLogsView: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -118,7 +118,7 @@ struct CollectorLogsView: View {
                         Label("股东信息同步", systemImage: "person.3.sequence")
                     }
                     Button {
-                        handleSyncTap(mode: "watch_pool_sync", label: "关注池同步")
+                        handleSyncTap(mode: "market_daily_sync", label: "全市场 ETF 同步")
                     } label: {
                         Label("关注池同步", systemImage: "scope")
                     }
@@ -623,7 +623,7 @@ struct CollectorLogsView: View {
     }
 
     private func handleSyncTap(mode: String, label: String) {
-        guard watchStore.hasAdminToken else {
+        guard marketStore.hasAdminToken else {
             showTokenSheet = true
             return
         }
@@ -634,7 +634,7 @@ struct CollectorLogsView: View {
         isSyncingAction = true
         defer { isSyncingAction = false }
         do {
-            let resp = try await watchStore.triggerSync(mode: mode)
+            let resp = try await marketStore.triggerSync(mode: mode)
             await pollLatestPageInPlace()
             if let taskId = resp.taskId {
                 withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .timingCurve(0.23, 1, 0.32, 1, duration: 0.22)) {

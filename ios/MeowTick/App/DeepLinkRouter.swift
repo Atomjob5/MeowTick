@@ -13,8 +13,8 @@ public enum RadarRoute: Hashable, Sendable {
     case industry(String)
     case etf(String)
     case collectorLogs
-    case watchIndustriesManage
-    case watchETFsManage
+    case marketIndustriesManage
+    case marketExcludedETFs
 }
 
 @MainActor

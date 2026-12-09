@@ -3,7 +3,7 @@ import Charts
 
 struct IndustryDetailView: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
@@ -14,23 +14,29 @@ struct IndustryDetailView: View {
     @State private var trendPoints: [IndustryDailyPoint] = []
     @State private var scrub = ChartScrubState()
     @State private var isLoading = false
+    @State private var showBackfillSheet = false
+    @State private var showAdminTokenSheet = false
 
-    private var isWatchMode: Bool {
-        prefs.workspaceMode == .watchPool
+    private var isMarketMode: Bool {
+        prefs.workspaceMode == .etfMarket
     }
 
     private var industryItem: IndustryItem? {
-        if isWatchMode {
-            return watchStore.industryItem(named: industryName) ?? store.industryItem(named: industryName)
+        if isMarketMode {
+            return marketStore.industryItem(named: industryName) ?? store.industryItem(named: industryName)
         }
         return store.industryItem(named: industryName)
     }
 
+    private var rawMarketIndustry: MarketIndustryItem? {
+        marketStore.rawIndustry(named: industryName)
+    }
+
     private var members: [ETFBrief] {
-        if isWatchMode {
-            let watchETFs = watchStore.etfs(inIndustry: industryName)
-            if !watchETFs.isEmpty || watchStore.industryItem(named: industryName) != nil {
-                return watchETFs
+        if isMarketMode {
+            let marketETFs = marketStore.etfs(inIndustry: industryName)
+            if !marketETFs.isEmpty || marketStore.industryItem(named: industryName) != nil {
+                return marketETFs
             }
         }
         return store.etfs(inIndustry: industryName)
@@ -41,7 +47,7 @@ struct IndustryDetailView: View {
             VStack(alignment: .leading, spacing: 14) {
                 trendChartCard
                 membersSection
-                if !isWatchMode, let item = industryItem, !item.groupsJson.isEmpty {
+                if !isMarketMode, let item = industryItem, !item.groupsJson.isEmpty {
                     institutionBreakdownCard(item)
                 }
             }
@@ -55,16 +61,53 @@ struct IndustryDetailView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Text("\(members.count) 只 ETF")
-                    .meowNumeric(12.5, weight: .medium)
-                    .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+                HStack(spacing: 8) {
+                    Text("\(members.count) 只")
+                        .meowNumeric(12, weight: .medium)
+                        .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
+
+                    Menu {
+                        Button {
+                            if marketStore.hasAdminToken {
+                                showBackfillSheet = true
+                            } else {
+                                showAdminTokenSheet = true
+                            }
+                        } label: {
+                            Label("获取更多历史数据", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90")
+                        }
+
+                        if !marketStore.hasAdminToken {
+                            Button {
+                                showAdminTokenSheet = true
+                            } label: {
+                                Label("解锁维护口令", systemImage: "lock.open")
+                            }
+                        }
+                    } label: {
+                        LiquidGlassMoreButtonLabel()
+                    }
+                    .accessibilityLabel("行业更多操作")
+                }
             }
+        }
+        .sheet(isPresented: $showBackfillSheet) {
+            MarketHistoryBackfillSheet(
+                scope: "industry",
+                code: nil,
+                industry: industryName,
+                displayTitle: "\(industryName)（\(members.count) 只 ETF）",
+                earliestDate: rawMarketIndustry?.earliestTradeDate ?? trendPoints.first?.tradeDate
+            )
+        }
+        .sheet(isPresented: $showAdminTokenSheet) {
+            AdminTokenSheet()
         }
         .task(id: "\(prefs.workspaceMode.rawValue)-\(range.rawValue)") {
             isLoading = true
             scrub.clear()
-            if isWatchMode {
-                trendPoints = await watchStore.loadIndustryDailyTrends(industry: industryName, range: range)
+            if isMarketMode {
+                trendPoints = await marketStore.loadIndustryDailyTrends(industry: industryName, range: range)
             } else {
                 trendPoints = await store.loadIndustryDailyTrends(industry: industryName, range: range)
             }
@@ -195,13 +238,13 @@ struct IndustryDetailView: View {
     }
 
     private var membersSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text(isWatchMode ? "成分标的" : "成分标的与机构持仓")
+                Text(isMarketMode ? "成分标的" : "成分标的与机构持仓")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                 Spacer()
-                Text(isWatchMode ? "按基金规模排序" : "按持仓市值排序")
+                Text(isMarketMode ? "按基金规模排序" : "按持仓市值排序")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
             }
@@ -224,7 +267,7 @@ struct IndustryDetailView: View {
                                     .meowNumeric(11.5, weight: .medium)
                                     .foregroundStyle(MeowTheme.ink3(scheme, style: themeStyle))
                             }
-                            if isWatchMode {
+                            if isMarketMode {
                                 Text("收盘 \(CNFormatter.formatPrice(etf.close)) · 规模 \(CNFormatter.formatYuan(etf.ntValue))")
                                     .meowNumeric(11, weight: .medium)
                                     .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))

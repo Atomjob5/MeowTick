@@ -59,10 +59,10 @@ struct RootTabView: View {
             ETFDetailView(code: code)
         case .collectorLogs:
             CollectorLogsView()
-        case .watchIndustriesManage:
-            WatchIndustryManageView()
-        case .watchETFsManage:
-            WatchETFManageView()
+        case .marketIndustriesManage:
+            MarketIndustryManageView()
+        case .marketExcludedETFs:
+            MarketExcludedETFsView()
         }
     }
 }

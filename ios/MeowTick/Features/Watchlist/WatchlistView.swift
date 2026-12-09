@@ -3,7 +3,7 @@ import SwiftData
 
 struct WatchlistView: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(DeepLinkRouter.self) private var router
     @Environment(\.modelContext) private var modelContext
@@ -25,7 +25,7 @@ struct WatchlistView: View {
                 } else {
                     LazyVStack(spacing: 11) {
                         ForEach(items) { item in
-                            let brief = store.etf(code: item.code) ?? watchStore.etf(code: item.code)
+                            let brief = store.etf(code: item.code) ?? marketStore.etf(code: item.code)
                             Button {
                                 router.watchlistPath.append(RadarRoute.etf(item.code))
                             } label: {

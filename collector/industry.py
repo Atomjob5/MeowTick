@@ -73,6 +73,28 @@ OVERSEAS_KEYWORDS = [
 ]
 COMMODITY_KEYWORDS = ["原油", "豆粕", "白银", "商品", "能源化工品"]
 
+# 债券 / 货币 ETF 剔除关键词（用于全市场 ETF 市场模式过滤货基与债基）
+BOND_MONEY_KEYWORDS = (
+    "转债", "可转债", "国债", "政金债", "信用债", "公司债",
+    "城投债", "短融", "国开债", "政策性金融债", "货币", "现金",
+    "债ETF", "综合债", "地方债", "活跃债", "利率债", "中短债",
+    "超短债", "科创债", "做市债", "添益", "日利", "快线",
+    "保证金", "理财", "存单", "同业存单", "30年", "10年", "5年",
+)
+
+
+def is_bond_or_money_etf(code: str, name: str, index_name: str = "") -> bool:
+    """判断是否为货币基金或债券型 ETF（ETF 市场模式默认剔除）。"""
+    c = (code or "").strip()
+    text = f"{name or ''} {index_name or ''}"
+    for kw in BOND_MONEY_KEYWORDS:
+        if kw in text:
+            return True
+    # 上交所 511xxx 专用于债券 / 货币 ETF 号段
+    if len(c) == 6 and c.startswith("511"):
+        return True
+    return False
+
 
 def classify(name: str, index_name: str = "") -> str:
     """给定 ETF 简称（及可选拟合指数名），返回行业/主题标签。"""

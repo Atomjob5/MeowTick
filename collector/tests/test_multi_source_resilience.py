@@ -188,8 +188,11 @@ def test_tdx_daily_package_parse_and_daily_sync_acceleration(monkeypatch):
         def sync_full_snapshot(self, meta_row, industry_rows, etf_rows):
             pass
 
-        def get_watch_etfs(self):
+        def get_market_etfs(self):
             return []
+
+        def call_rpc(self, name, payload=None):
+            return {}
 
     per_symbol_called = []
     monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-30", {"510300": {"name": "300ETF", "share": 5.1e10}}))
@@ -430,8 +433,11 @@ def test_daily_sync_szse_share_gap_prevents_short_circuit(monkeypatch):
         def sync_full_snapshot(self, meta_row, industry_rows, etf_rows):
             self.snapshots += 1
 
-        def get_watch_etfs(self):
+        def get_market_etfs(self):
             return []
+
+        def call_rpc(self, name, payload=None):
+            return {}
 
     monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-30", {"510300": {"name": "300ETF", "share": 5.1e10}}))
     monkeypatch.setattr(collect, "collect_prices", lambda etfs, beg="0", cap_date=None: {r["code"]: [["2026-11-30", 4.1]] for r in etfs})
@@ -501,18 +507,23 @@ def test_daily_sync_reports_steps_via_heartbeat(monkeypatch):
         def sync_full_snapshot(self, meta_row, industry_rows, etf_rows):
             pass
 
-        def get_watch_etfs(self):
+        def get_market_etfs(self):
             return []
+
+        def call_rpc(self, name, payload=None):
+            return {}
 
         def heartbeat_task(self, task_id, worker_id=None, stats=None):
             heartbeats.append((task_id, list((stats or {}).get("steps", []))))
 
     monkeypatch.setattr(collect.S, "fetch_sse_shares_latest", lambda: ("2026-11-30", {"510300": {"name": "300ETF", "share": 5.1e10}}))
+    monkeypatch.setattr(collect.S, "fetch_szse_list", lambda: {})
+    monkeypatch.setattr(collect.S, "fetch_tdx_daily_closes", lambda td: {"510300": 4.1})
     monkeypatch.setattr(collect, "collect_prices", lambda etfs, beg="0", cap_date=None: {"510300": [["2026-11-30", 4.1]]})
     monkeypatch.setattr(collect, "backfill_share_history", lambda etfs, td, sd, existing_by_code=None, prefetched_sse=None: {"510300": [["2026-11-30", 5.1e10]]})
 
     assert collect.execute_daily_sync(_StepStore(), payload={}, task={"id": 201, "trigger_source": "schedule"}) is True
     assert len(heartbeats) >= 5
     steps = collect.get_run_result()["stats"]["steps"]
-    assert [s["key"] for s in steps] == ["trade_date", "prices", "shares", "snapshot", "watch_pool"]
+    assert [s["key"] for s in steps] == ["trade_date", "prices", "shares", "snapshot", "etf_market"]
     assert all(s["status"] == "done" for s in steps)

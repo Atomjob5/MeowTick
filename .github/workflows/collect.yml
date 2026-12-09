@@ -8,14 +8,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "任务类型：daily_sync=每日增量；holder_sync=股东信息；etf_sync=单标的同步；watch_pool_sync=关注池；full_init=全量；run_pending=仅执行待开始任务"
+        description: "任务类型：daily_sync=每日增量；holder_sync=股东信息；etf_sync=单标的同步；market_daily_sync=全市场ETF同步；market_backfill_sync=全市场历史回补；full_init=全量；run_pending=仅执行待开始任务"
         type: choice
         default: daily_sync
         options:
           - daily_sync
           - holder_sync
           - etf_sync
-          - watch_pool_sync
+          - market_daily_sync
+          - market_backfill_sync
           - full_init
           - deep_history_sync
           - run_pending

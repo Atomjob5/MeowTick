@@ -10,9 +10,10 @@ private enum ETFChartMetric: String, CaseIterable, Identifiable {
 
 struct ETFDetailView: View {
     @Environment(RadarStore.self) private var store
-    @Environment(WatchPoolStore.self) private var watchStore
+    @Environment(MarketStore.self) private var marketStore
     @Environment(AppPreferences.self) private var prefs
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
 
@@ -26,16 +27,25 @@ struct ETFDetailView: View {
     @State private var holders: [AllHolder] = []
     @State private var scrub = ChartScrubState()
     @State private var starToggleCount = 0
+    @State private var showBackfillSheet = false
+    @State private var showOverrideSheet = false
+    @State private var showAdminTokenSheet = false
+    @State private var showExcludeConfirm = false
+    @State private var actionError: String?
 
-    private var isWatchMode: Bool {
-        prefs.workspaceMode == .watchPool
+    private var isMarketMode: Bool {
+        prefs.workspaceMode == .etfMarket
+    }
+
+    private var rawMarketETF: MarketETFItem? {
+        marketStore.rawETF(code: code)
     }
 
     private var etf: ETFBrief? {
-        if isWatchMode {
-            return watchStore.etf(code: code) ?? store.etf(code: code)
+        if isMarketMode {
+            return marketStore.etf(code: code) ?? store.etf(code: code)
         }
-        return store.etf(code: code) ?? watchStore.etf(code: code)
+        return store.etf(code: code) ?? marketStore.etf(code: code)
     }
 
     private var isStarred: Bool {
@@ -71,20 +81,110 @@ struct ETFDetailView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    toggleWatchlist()
-                } label: {
-                    Image(systemName: isStarred ? "star.fill" : "star")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(isStarred ? MeowTheme.malt(scheme) : MeowTheme.ink2(scheme, style: themeStyle))
+                HStack(spacing: 8) {
+                    Button {
+                        toggleWatchlist()
+                    } label: {
+                        Image(systemName: isStarred ? "star.fill" : "star")
+                            .font(.system(size: 16.5, weight: .semibold))
+                            .foregroundStyle(isStarred ? MeowTheme.malt(scheme) : MeowTheme.ink2(scheme, style: themeStyle))
+                    }
+                    .sensoryFeedback(.impact(flexibility: .soft), trigger: starToggleCount)
+
+                    Menu {
+                        Button {
+                            if marketStore.hasAdminToken {
+                                showBackfillSheet = true
+                            } else {
+                                showAdminTokenSheet = true
+                            }
+                        } label: {
+                            Label("获取更多历史数据", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90")
+                        }
+
+                        if rawMarketETF != nil {
+                            Button {
+                                if marketStore.hasAdminToken {
+                                    showOverrideSheet = true
+                                } else {
+                                    showAdminTokenSheet = true
+                                }
+                            } label: {
+                                Label("修改所属行业", systemImage: "tag")
+                            }
+
+                            Divider()
+
+                            Button(role: .destructive) {
+                                if marketStore.hasAdminToken {
+                                    showExcludeConfirm = true
+                                } else {
+                                    showAdminTokenSheet = true
+                                }
+                            } label: {
+                                Label("从市场列表排除", systemImage: "eye.slash")
+                            }
+                        }
+
+                        if !marketStore.hasAdminToken {
+                            Divider()
+                            Button {
+                                showAdminTokenSheet = true
+                            } label: {
+                                Label("解锁维护口令", systemImage: "lock.open")
+                            }
+                        }
+                    } label: {
+                        LiquidGlassMoreButtonLabel()
+                    }
+                    .accessibilityLabel("ETF 更多操作")
                 }
-                .sensoryFeedback(.impact(flexibility: .soft), trigger: starToggleCount)
             }
+        }
+        .sheet(isPresented: $showBackfillSheet) {
+            MarketHistoryBackfillSheet(
+                scope: "etf",
+                code: code,
+                industry: nil,
+                displayTitle: "\(etf?.name ?? code) (\(code))",
+                earliestDate: rawMarketETF?.earliestTradeDate ?? seriesPoints.first?.tradeDate
+            )
+        }
+        .sheet(isPresented: $showOverrideSheet) {
+            if let marketETF = rawMarketETF {
+                MarketOverrideIndustrySheet(etf: marketETF)
+            }
+        }
+        .sheet(isPresented: $showAdminTokenSheet) {
+            AdminTokenSheet()
+        }
+        .alert("从市场列表排除？", isPresented: $showExcludeConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("确认排除", role: .destructive) {
+                Task {
+                    do {
+                        try await marketStore.setETFExcluded(code: code, excluded: true)
+                        dismiss()
+                    } catch {
+                        actionError = error.localizedDescription
+                    }
+                }
+            }
+        } message: {
+            Text("排除后，\(etf?.name ?? code) 将不再出现在 ETF 市场列表中（可在「设置 → 已排除 ETF」中随时恢复）。")
+        }
+        .alert("操作失败", isPresented: Binding(
+            get: { actionError != nil },
+            set: { if !$0 { actionError = nil } }
+        )) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text(actionError ?? "")
         }
         .task(id: range) {
             scrub.clear()
-            if isWatchMode && watchStore.etf(code: code) != nil {
-                seriesPoints = await watchStore.loadETFDailySeries(code: code, range: range)
+            if isMarketMode && marketStore.etf(code: code) != nil {
+                seriesPoints = await marketStore.loadETFDailySeries(code: code, range: range)
             } else {
                 seriesPoints = await store.loadETFDailySeries(code: code, range: range)
             }
@@ -101,8 +201,8 @@ struct ETFDetailView: View {
             redUpGreenDown: prefs.redUpGreenDown,
             scheme: scheme
         )
-        let fourthKey = (isWatchMode && watchStore.etf(code: code) != nil) ? "基金总规模" : "国家队占比"
-        let fourthVal = (isWatchMode && watchStore.etf(code: code) != nil)
+        let fourthKey = (isMarketMode && marketStore.etf(code: code) != nil) ? "基金总规模" : "国家队占比"
+        let fourthVal = (isMarketMode && marketStore.etf(code: code) != nil)
             ? CNFormatter.formatYuan(etf?.ntValue)
             : CNFormatter.formatPercent(etf?.ntRatio)
 

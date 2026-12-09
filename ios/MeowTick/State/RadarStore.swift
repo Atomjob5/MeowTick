@@ -554,12 +554,13 @@ public final class RadarStore {
     }
 }
 
-// MARK: - v4 Watch Pool Store (ETF 关注池)
+// MARK: - v5 ETF Market Store (ETF 市场)
 
 @MainActor
 @Observable
-public final class WatchPoolStore {
-    public private(set) var snapshot = WatchPoolSnapshot(meta: nil, industries: [], etfs: [])
+public final class MarketStore {
+    public private(set) var snapshot = MarketSnapshot(meta: nil, industries: [], etfs: [])
+    public private(set) var excludedETFs: [MarketETFItem] = []
     public private(set) var isLoading = false
     public private(set) var isMutating = false
     public private(set) var lastLatencyMs: Int?
@@ -573,7 +574,7 @@ public final class WatchPoolStore {
     private var etfSeriesCache: [String: [ETFDailyPoint]] = [:]
     private var activeRefreshTask: Task<Void, Never>?
 
-    private static let snapshotCacheKey = "watch_snapshot_v1"
+    private static let snapshotCacheKey = "market_snapshot_v1"
 
     public init(
         client: SupabaseClient = SupabaseClient(),
@@ -594,7 +595,7 @@ public final class WatchPoolStore {
 
     public func bootstrap() async {
         syncAdminTokenState()
-        if let cached = await cache.load(WatchPoolSnapshot.self, key: Self.snapshotCacheKey) {
+        if let cached = await cache.load(MarketSnapshot.self, key: Self.snapshotCacheKey) {
             snapshot = cached
         }
         await refresh()
@@ -624,7 +625,7 @@ public final class WatchPoolStore {
         isLoading = true
         defer { isLoading = false }
         do {
-            let (fresh, ms) = try await client.fetchWatchSnapshot()
+            let (fresh, ms) = try await client.fetchMarketSnapshot()
             snapshot = fresh
             lastLatencyMs = ms
             lastErrorMessage = nil
@@ -638,20 +639,31 @@ public final class WatchPoolStore {
         }
     }
 
+    public func loadExcludedETFs() async {
+        guard SupabaseConfig.current().isConfigured else { return }
+        if let list = try? await client.fetchExcludedMarketETFs() {
+            excludedETFs = list
+        }
+    }
+
     // MARK: - Computed View Projections
 
+    public var activeIndustries: [MarketIndustryItem] {
+        snapshot.industries.filter { $0.numEtfs > 0 }
+    }
+
     public var industryItems: [IndustryItem] {
-        snapshot.industries.map { $0.asIndustryItem() }
+        activeIndustries.map { $0.asIndustryItem() }
     }
 
     public var anomalyIndustries: [IndustryItem] {
-        snapshot.industries
+        activeIndustries
             .filter(\.isAnomaly)
             .map { $0.asIndustryItem() }
     }
 
     public func sortedIndustries(sort: IndustrySortOption, metric: IndustryDeltaMetric) -> [FilteredIndustryRow] {
-        let rows = snapshot.industries.map { ind in
+        let rows = activeIndustries.map { ind in
             let item = ind.asIndustryItem()
             return FilteredIndustryRow(
                 item: item,
@@ -692,6 +704,10 @@ public final class WatchPoolStore {
         snapshot.industries.first { $0.industry == name }?.asIndustryItem()
     }
 
+    public func rawIndustry(named name: String) -> MarketIndustryItem? {
+        snapshot.industries.first { $0.industry == name }
+    }
+
     public func etfs(inIndustry industry: String) -> [ETFBrief] {
         snapshot.etfs
             .filter { $0.industry == industry }
@@ -699,10 +715,14 @@ public final class WatchPoolStore {
             .map { $0.asETFBrief() }
     }
 
-    public func rawETFs(inIndustry industry: String) -> [WatchETFItem] {
+    public func rawETFs(inIndustry industry: String) -> [MarketETFItem] {
         snapshot.etfs
             .filter { $0.industry == industry }
             .sorted { $0.marketValue > $1.marketValue }
+    }
+
+    public func rawETF(code: String) -> MarketETFItem? {
+        snapshot.etfs.first { $0.code == code }
     }
 
     public func etf(code: String) -> ETFBrief? {
@@ -717,10 +737,10 @@ public final class WatchPoolStore {
             return filterIndustrySeries(cached, since: since)
         }
 
-        let cacheKey = "watch_ind_trend_\(industry)"
+        let cacheKey = "market_ind_trend_\(industry)"
         if SupabaseConfig.current().isConfigured {
             do {
-                let pts = try await client.fetchWatchIndustryDailyTrends(industry: industry, since: nil)
+                let pts = try await client.fetchMarketIndustryDailyTrends(industry: industry, since: nil)
                 trendCache[industry] = pts
                 try? await cache.save(pts, key: cacheKey)
                 return filterIndustrySeries(pts, since: since)
@@ -773,7 +793,7 @@ public final class WatchPoolStore {
         }
         isMutating = true
         defer { isMutating = false }
-        let ok = try await client.verifyWatchAdminToken(trimmed)
+        let ok = try await client.verifyMarketAdminToken(trimmed)
         guard ok else {
             throw SupabaseClientError.httpError(statusCode: 401, message: "口令验证失败")
         }
@@ -799,7 +819,7 @@ public final class WatchPoolStore {
         let token = try requireToken()
         isMutating = true
         defer { isMutating = false }
-        _ = try await client.upsertWatchIndustry(token: token, oldIndustry: oldIndustry, industry: industry)
+        _ = try await client.upsertMarketIndustry(token: token, oldIndustry: oldIndustry, industry: industry)
         await refresh()
     }
 
@@ -807,7 +827,7 @@ public final class WatchPoolStore {
         let token = try requireToken()
         isMutating = true
         defer { isMutating = false }
-        _ = try await client.deleteWatchIndustry(token: token, industry: industry, migrateTo: migrateTo)
+        _ = try await client.deleteMarketIndustry(token: token, industry: industry, migrateTo: migrateTo)
         await refresh()
     }
 
@@ -815,46 +835,53 @@ public final class WatchPoolStore {
         let token = try requireToken()
         isMutating = true
         defer { isMutating = false }
-        _ = try await client.reorderWatchIndustries(token: token, orderedIndustries: ordered)
+        _ = try await client.reorderMarketIndustries(token: token, orderedIndustries: ordered)
         await refresh()
     }
 
-    public func importNTIndustries(_ industries: [String], includeEtfs: Bool) async throws -> WatchMutationResponse {
-        let token = try requireToken()
-        isMutating = true
-        defer { isMutating = false }
-        let res = try await client.importNTIndustries(token: token, industries: industries, includeEtfs: includeEtfs)
-        await refresh()
-        return res
-    }
-
-    public func lookupETF(code: String) async throws -> WatchETFLookupResult {
-        let token = try requireToken()
-        return try await client.lookupWatchETF(token: token, code: code)
-    }
-
-    public func upsertETF(
+    public func overrideETFIndustry(
         code: String,
-        industry: String,
-        name: String? = nil,
-        close: Double? = nil,
-        historyStartDate: String? = nil,
-        autoBackfill: Bool = false
-    ) async throws -> WatchMutationResponse {
+        industry: String?,
+        resetToAuto: Bool = false
+    ) async throws -> MarketMutationResponse {
         let token = try requireToken()
         isMutating = true
         defer { isMutating = false }
-        let res = try await client.upsertWatchETF(
+        let res = try await client.overrideMarketETFIndustry(
             token: token,
             code: code,
             industry: industry,
-            name: name,
-            close: close,
-            historyStartDate: historyStartDate,
-            autoBackfill: autoBackfill
+            resetToAuto: resetToAuto
         )
         await refresh()
         return res
+    }
+
+    public func setETFExcluded(code: String, excluded: Bool) async throws {
+        let token = try requireToken()
+        isMutating = true
+        defer { isMutating = false }
+        _ = try await client.setMarketETFExcluded(token: token, code: code, excluded: excluded)
+        await refresh()
+        await loadExcludedETFs()
+    }
+
+    public func enqueueBackfill(
+        scope: String,
+        code: String? = nil,
+        industry: String? = nil,
+        startDate: String
+    ) async throws -> MarketMutationResponse {
+        let token = try requireToken()
+        isMutating = true
+        defer { isMutating = false }
+        return try await client.enqueueMarketBackfill(
+            token: token,
+            scope: scope,
+            code: code,
+            industry: industry,
+            startDate: startDate
+        )
     }
 
     public func triggerSync(
@@ -862,25 +889,17 @@ public final class WatchPoolStore {
         codes: [String] = [],
         startDate: String? = nil,
         force: Bool = false
-    ) async throws -> WatchMutationResponse {
+    ) async throws -> MarketMutationResponse {
         let token = try requireToken()
         isMutating = true
         defer { isMutating = false }
-        return try await client.triggerWatchSync(
+        return try await client.triggerMarketSync(
             token: token,
             mode: mode,
             codes: codes,
             startDate: startDate,
             force: force
         )
-    }
-
-    public func deleteETF(code: String) async throws {
-        let token = try requireToken()
-        isMutating = true
-        defer { isMutating = false }
-        _ = try await client.deleteWatchETF(token: token, code: code)
-        await refresh()
     }
 
     private func filterSeries(_ pts: [ETFDailyPoint], since: String?) -> [ETFDailyPoint] {

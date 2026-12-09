@@ -102,31 +102,38 @@ def auto_enqueue_scheduled_tasks(store: SupabaseStore, trigger_source: str = "sc
                 log.info("入队股东信息同步检查任务：id=%s dedupe=holder_sync:%s", t.get("id"), today_cn)
 
     try:
-        watch_rows = store.get_watch_etfs()
+        market_rows = store.get_market_etfs()
     except Exception as exc:  # noqa
-        watch_rows = []
+        market_rows = []
         if log:
-            log.warning("检查关注池待回填标的失败：%s", exc)
+            log.warning("检查 ETF 市场待回填标的失败：%s", exc)
 
-    for row in watch_rows:
-        if row.get("sync_status") != "pending_backfill":
-            continue
-        code = str(row.get("code") or "").strip()
-        if not code:
-            continue
-        payload = {"codes": [code]}
-        if row.get("backfill_start_date"):
-            payload["start_date"] = str(row["backfill_start_date"])[:10]
+    pending_market = [
+        row for row in market_rows
+        if row.get("is_active", True)
+        and not row.get("is_excluded", False)
+        and row.get("sync_status") == "pending_backfill"
+        and row.get("code")
+    ]
+    if pending_market:
+        pending_market.sort(key=lambda r: float(r.get("market_value") or 0), reverse=True)
+        batch_size = max(1, int(C.MARKET_BACKFILL_BATCH_SIZE))
+        chunk = pending_market[:batch_size]
+        codes = [str(r["code"]).strip() for r in chunk]
+        starts = [str(r["backfill_start_date"])[:10] for r in chunk if r.get("backfill_start_date")]
+        payload = {"scope": "batch", "codes": codes}
+        if starts:
+            payload["start_date"] = min(starts)
         t = store.enqueue_task(
-            "etf_sync",
+            "market_backfill_sync",
             payload=payload,
-            trigger_source="auto_watch",
-            priority=C.TASK_PRIORITIES["etf_sync"],
-            dedupe_key=f"etf_sync:{code}",
+            trigger_source="auto_market",
+            priority=C.TASK_PRIORITIES["market_backfill_sync"],
+            dedupe_key=f"market_backfill:auto:{today_cn}",
         )
         enqueued.append(t)
         if log:
-            log.info("入队关注池待回填单标的同步：id=%s code=%s", t.get("id"), code)
+            log.info("入队 ETF 市场待回填批次：id=%s count=%d", t.get("id"), len(codes))
 
     return enqueued
 
@@ -165,7 +172,7 @@ def enqueue_explicit_task(
     if eff_dedupe is None:
         if task_type == "etf_sync":
             eff_dedupe = f"etf_sync:{','.join(codes)}"
-        elif task_type in ("daily_sync", "holder_sync", "watch_pool_sync") and not payload.get("force"):
+        elif task_type in ("daily_sync", "holder_sync", "market_daily_sync") and not payload.get("force"):
             eff_dedupe = f"{task_type}:{today_cn}"
 
     task = store.enqueue_task(
@@ -303,10 +310,10 @@ def run_pending_tasks(
                     )
                     if log:
                         log.error("任务 #%s 重试耗尽，标记为 error", task_id)
-                    if task_type == "etf_sync":
+                    if task_type in ("etf_sync", "market_backfill_sync"):
                         for c in _parse_codes(payload.get("codes")):
                             try:
-                                store.update_watch_etf_sync_error(c, "error", exhausted_err)
+                                store.update_market_etf_sync_error(c, "error", exhausted_err)
                             except Exception:  # noqa
                                 pass
 
@@ -393,12 +400,12 @@ def main():
 
     p_enq = sub.add_parser("enqueue", help="向 collector_runs 插入待开始任务")
     p_enq.add_argument("--auto-schedule", action="store_true", help="定时槽位自动编排任务")
-    p_enq.add_argument("--task-type", default="", help="显式任务类型（daily_sync/holder_sync/etf_sync/watch_pool_sync/full_init/deep_history_sync）")
-    p_enq.add_argument("--codes", default="", help="etf_sync 的 6 位 ETF 代码列表（逗号分隔）")
+    p_enq.add_argument("--task-type", default="", help="显式任务类型（daily_sync/holder_sync/etf_sync/market_daily_sync/market_backfill_sync/full_init/deep_history_sync）")
+    p_enq.add_argument("--codes", default="", help="etf_sync / market_backfill_sync 的 6 位 ETF 代码列表（逗号分隔）")
     p_enq.add_argument("--start", default="", help="起始日 YYYY-MM-DD（可选）")
     p_enq.add_argument("--force", default="false", help="是否强制执行（例如 holder_sync 强制重扫）")
     p_enq.add_argument("--no-holder-history", action="store_true", help="跳过全量历史报告期爬取")
-    p_enq.add_argument("--only-pending", action="store_true", help="watch_pool_sync 仅同步待回填标的")
+    p_enq.add_argument("--only-pending", action="store_true", help="保留参数兼容")
     p_enq.add_argument("--trigger-source", default="schedule", help="触发来源标识")
     p_enq.add_argument("--dedupe-key", default=None, help="去重键（可选）")
     p_enq.add_argument("--strict-source", action="store_true", help="保留参数兼容")

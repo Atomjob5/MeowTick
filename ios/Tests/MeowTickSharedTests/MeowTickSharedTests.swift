@@ -104,12 +104,14 @@ struct MeowTickSharedTests {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         let ref = cal.date(from: DateComponents(year: 2026, month: 11, day: 28))!
-        let early = cal.date(from: DateComponents(year: 2012, month: 5, day: 1))!
+        let early = cal.date(from: DateComponents(year: 2008, month: 5, day: 1))!
 
-        #expect(WatchHistoryRange.oneMonth.startDateString(referenceDate: ref) == "2026-10-28")
-        #expect(WatchHistoryRange.oneYear.startDateString(referenceDate: ref) == "2025-11-28")
-        #expect(WatchHistoryRange.all.startDateString(referenceDate: ref) == "2016-01-01")
-        #expect(WatchHistoryRange.custom.startDateString(customDate: early, referenceDate: ref) == "2016-01-01")
+        #expect(MarketBackfillRange.threeMonths.startDateString(referenceDate: ref) == "2026-08-28")
+        #expect(MarketBackfillRange.sixMonths.startDateString(referenceDate: ref) == "2026-05-28")
+        #expect(MarketBackfillRange.oneYear.startDateString(referenceDate: ref) == "2025-11-28")
+        #expect(MarketBackfillRange.threeYears.startDateString(referenceDate: ref) == "2023-11-28")
+        #expect(MarketBackfillRange.fiveYears.startDateString(referenceDate: ref) == "2021-11-28")
+        #expect(MarketBackfillRange.custom.startDateString(customDate: early, referenceDate: ref) == "2010-01-01")
     }
 
     @Test("SupabaseClient retries on networkConnectionLost (-1005) and succeeds")

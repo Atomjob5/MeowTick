@@ -6,7 +6,7 @@ struct MeowTickApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var radarStore = RadarStore()
-    @State private var watchStore = WatchPoolStore()
+    @State private var marketStore = MarketStore()
     @State private var preferences = AppPreferences()
     @State private var router = DeepLinkRouter()
     @State private var lastBackgroundAt: Date?
@@ -15,14 +15,14 @@ struct MeowTickApp: App {
         WindowGroup {
             RootTabView()
                 .environment(radarStore)
-                .environment(watchStore)
+                .environment(marketStore)
                 .environment(preferences)
                 .environment(router)
                 .preferredColorScheme(preferences.appearanceMode.preferredColorScheme)
                 .task {
                     async let r: Void = radarStore.bootstrap()
-                    async let w: Void = watchStore.bootstrap()
-                    _ = await (r, w)
+                    async let m: Void = marketStore.bootstrap()
+                    _ = await (r, m)
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     switch newPhase {
@@ -34,10 +34,10 @@ struct MeowTickApp: App {
                         if Date().timeIntervalSince(bgAt) >= 20 || !radarStore.syncState.isHealthyLive {
                             Task {
                                 await radarStore.resetConnection()
-                                await watchStore.resetConnection()
+                                await marketStore.resetConnection()
                                 async let r: Void = radarStore.refresh(forceFull: false)
-                                async let w: Void = watchStore.refresh()
-                                _ = await (r, w)
+                                async let m: Void = marketStore.refresh()
+                                _ = await (r, m)
                             }
                         }
                     default:

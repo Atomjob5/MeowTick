@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import requests
 import config as C
 from config import is_nt_holder, normalize_nt_group
-from industry import classify, INDUSTRY_ORDER
+from industry import classify, is_bond_or_money_etf, INDUSTRY_ORDER
 import sources as S
 import signals as SIG
 from supabase_sync import SupabaseStore
@@ -1074,85 +1074,226 @@ def _clamp_start_date(raw_date):
     return default_start if s < default_start else s
 
 
-def sync_watch_pool(store, trade_date, master=None, only_pending=False, stats_prefix=""):
-    """同步公用 etf_daily_series 中的 ETF 关注池标的，并触发 Postgres 重算汇总。"""
-    global _STATS_PREFIX
-    watch_rows = store.get_watch_etfs()
-    if not watch_rows:
-        return 0
+def _market_default_start_date(trade_date: str) -> str:
+    td_obj = datetime.strptime(trade_date[:10], "%Y-%m-%d").date()
+    return _clamp_start_date((td_obj - timedelta(days=C.MARKET_DEFAULT_LOOKBACK_DAYS)).strftime("%Y-%m-%d"))
 
-    master = master or {}
-    if only_pending:
-        target_rows = [r for r in watch_rows if r.get("sync_status") == "pending_backfill"]
-    else:
-        target_rows = watch_rows
-    if not target_rows:
-        return 0
 
-    codes = [r["code"] for r in target_rows]
-    pending_codes = {r["code"] for r in target_rows if r.get("sync_status") == "pending_backfill"}
-    td_obj = datetime.strptime(trade_date, "%Y-%m-%d").date()
-    beg_recent = (td_obj - timedelta(days=60)).strftime("%Y%m%d")
-    recent_start = (td_obj - timedelta(days=25)).strftime("%Y-%m-%d")
-    lookback_75d = (td_obj - timedelta(days=75)).strftime("%Y-%m-%d")
-
-    normal_recs = [
-        {"code": r["code"], "exchange": r.get("exchange") or S.exchange_prefix(r["code"]), "nt_amount": 0.0}
-        for r in target_rows if r["code"] not in pending_codes
-    ]
-    pending_recs = [
-        {
-            "code": r["code"],
-            "exchange": r.get("exchange") or S.exchange_prefix(r["code"]),
-            "nt_amount": 0.0,
-            "backfill_start_date": _clamp_start_date(r.get("backfill_start_date")),
-        }
-        for r in target_rows if r["code"] in pending_codes
-    ]
-
-    old_prices, old_shares = store.get_series_for_codes(
-        codes,
-        since_date=None if pending_recs else lookback_75d,
-    )
-    existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
-
-    new_prices = {}
-    new_shares = {}
-    prev_prefix = _STATS_PREFIX
-    _STATS_PREFIX = stats_prefix or ""
+def _enqueue_pending_market_backfill_batches(store, trade_date: str, max_batches: int = 2, trigger_source: str = "auto_market"):
+    """将 market_etfs 中待回补的活跃非排除标的按市值降序分批入队 market_backfill_sync。"""
     try:
-        if normal_recs:
-            new_prices.update(collect_prices(normal_recs, beg=beg_recent, cap_date=trade_date))
-            new_shares.update(backfill_share_history(normal_recs, trade_date, recent_start, existing_by_code=existing_by_code))
-        if pending_recs:
-            by_start = {}
-            for rec in pending_recs:
-                by_start.setdefault(rec["backfill_start_date"], []).append(rec)
-            for sd, group_recs in sorted(by_start.items()):
-                new_prices.update(collect_prices(group_recs, beg=sd.replace("-", ""), cap_date=trade_date))
-                new_shares.update(backfill_share_history(group_recs, trade_date, sd, existing_by_code=existing_by_code))
-    finally:
-        _STATS_PREFIX = prev_prefix
+        rows = store.get_market_etfs()
+    except Exception as exc:  # noqa
+        log.warning("读取 market_etfs 待回补清单失败：%s", exc)
+        return []
 
-    for c in codes:
-        if c in master and master[c].get("share") is not None:
-            pts = new_shares.setdefault(c, [])
-            if not any(d == trade_date for d, _ in pts):
-                pts.append([trade_date, master[c]["share"]])
+    pending = [
+        r for r in rows
+        if r.get("is_active", True)
+        and not r.get("is_excluded", False)
+        and r.get("sync_status") == "pending_backfill"
+        and r.get("code")
+    ]
+    if not pending:
+        return []
 
-    all_recs = normal_recs + pending_recs
-    price_series, share_hist = _merge_series_dicts(
-        all_recs, old_prices, old_shares, new_prices, new_shares, trade_date
-    )
-    daily_rows = _series_upsert_rows(
-        all_recs, new_prices, new_shares, trade_date,
-        merged_prices=price_series, merged_shares=share_hist,
-    )
+    pending.sort(key=lambda r: (float(r.get("market_value") or 0), float(r.get("total_share") or 0)), reverse=True)
+    default_start = _market_default_start_date(trade_date)
+    batch_size = max(1, int(C.MARKET_BACKFILL_BATCH_SIZE))
+    enqueued_ids = []
+
+    for b_idx in range(0, min(len(pending), batch_size * max_batches), batch_size):
+        chunk = pending[b_idx:b_idx + batch_size]
+        codes = [r["code"] for r in chunk]
+        starts = [
+            _clamp_start_date(r.get("backfill_start_date"))
+            for r in chunk if r.get("backfill_start_date")
+        ]
+        batch_start = min(starts) if starts else default_start
+        dedupe = f"market_backfill:batch:{trade_date}:{b_idx // batch_size}"
+        t = store.enqueue_task(
+            "market_backfill_sync",
+            payload={"scope": "batch", "codes": codes, "start_date": batch_start},
+            trigger_source=trigger_source,
+            priority=C.TASK_PRIORITIES["market_backfill_sync"],
+            dedupe_key=dedupe,
+        )
+        enqueued_ids.append(t.get("id"))
+    return enqueued_ids
+
+
+def sync_market_etfs(store, trade_date, sse_map=None, sz_map=None, stats_prefix=""):
+    """自动发现并同步全市场 ETF（剔除货币/债券 ETF），写入当日日频并重算 market_* 聚合。"""
+    global _STATS_PREFIX
+    sse_map = dict(sse_map or {})
+    if sz_map is None:
+        try:
+            sz_map = S.fetch_szse_list() or {}
+        except Exception as exc:  # noqa
+            log.warning("拉取深交所 ETF 列表失败，仅使用已有列表：%s", exc)
+            sz_map = {}
+    else:
+        sz_map = dict(sz_map)
+
+    master = {}
+    for c, info in sse_map.items():
+        master[c] = {
+            "code": c,
+            "name": info.get("name", ""),
+            "exchange": "sh",
+            "share": info.get("share"),
+            "index_name": info.get("index_name", ""),
+        }
+    for c, info in sz_map.items():
+        if c not in master:
+            master[c] = {
+                "code": c,
+                "name": info.get("name", ""),
+                "exchange": "sz",
+                "share": info.get("share"),
+                "index_name": info.get("index_name", ""),
+            }
+
+    if not master:
+        log.warning("全市场 ETF 主表为空，跳过 ETF 市场同步")
+        return 0
+
+    existing_rows = store.get_market_etfs()
+    existing_by_code = {r["code"]: r for r in existing_rows if r.get("code")}
+    existing_inds = {
+        r["industry"]: r
+        for r in (store.get_market_industries() if hasattr(store, "get_market_industries") else [])
+        if r.get("industry")
+    }
+
+    default_start = _market_default_start_date(trade_date)
+    td_obj = datetime.strptime(trade_date[:10], "%Y-%m-%d").date()
+
+    # 拉取通达信全市场盘后收盘价（一次批量获取全部 ~950 只收盘价）
+    tdx_closes = {}
+    if C.TDX_DAILY_PACKAGE_ENABLED:
+        try:
+            tdx_closes = S.fetch_tdx_daily_closes(trade_date) or {}
+        except Exception as exc:  # noqa
+            log.warning("全市场通达信盘后包获取失败（将保留历史收盘价）：%s", exc)
+
+    needed_industries = set()
+    etf_upsert_rows = []
+    daily_rows = []
+    filtered_bond_money = 0
+    seen_codes = set()
+
+    for code, info in master.items():
+        name = (info.get("name") or "").strip()
+        index_name = (info.get("index_name") or "").strip()
+        if is_bond_or_money_etf(code, name, index_name):
+            filtered_bond_money += 1
+            continue
+
+        seen_codes.add(code)
+        prev = existing_by_code.get(code)
+        auto_ind = classify(name, index_name)
+        override_ind = prev.get("industry_override") if prev else None
+        effective_ind = override_ind or auto_ind
+        needed_industries.add(effective_ind)
+        needed_industries.add(auto_ind)
+
+        share_val = info.get("share")
+        close_val = tdx_closes.get(code)
+        if close_val is None and prev:
+            close_val = prev.get("close")
+
+        has_history = bool(prev and prev.get("earliest_trade_date"))
+        sync_status = prev.get("sync_status", "pending_backfill") if prev else "pending_backfill"
+        if not has_history and sync_status != "error":
+            sync_status = "pending_backfill"
+
+        mv_val = (
+            round(float(share_val) * float(close_val), 2)
+            if (share_val is not None and close_val is not None)
+            else float((prev or {}).get("market_value") or 0)
+        )
+
+        etf_upsert_rows.append({
+            "code": code,
+            "name": name or (prev.get("name") if prev else code),
+            "exchange": info.get("exchange") or S.exchange_prefix(code),
+            "auto_industry": auto_ind,
+            "industry_override": override_ind,
+            "industry": effective_ind,
+            "index_name": index_name or (prev.get("index_name", "") if prev else ""),
+            "close": close_val,
+            "total_share": float(share_val) if share_val is not None else float((prev or {}).get("total_share") or 0),
+            "market_value": mv_val,
+            "is_active": True,
+            "is_excluded": bool(prev.get("is_excluded", False)) if prev else False,
+            "last_seen_date": trade_date,
+            "backfill_start_date": (prev.get("backfill_start_date") if prev else None) or default_start,
+            "sync_status": sync_status,
+        })
+
+        if share_val is not None or close_val is not None:
+            daily_rows.append({
+                "code": code,
+                "trade_date": trade_date,
+                "close_price": round(float(close_val), 4) if close_val is not None else None,
+                "total_share": round(float(share_val)) if share_val is not None else None,
+            })
+
+    # 将连续超过 7 天未出现在交易所列表的标的软下线
+    for code, prev in existing_by_code.items():
+        if code in seen_codes or not prev.get("is_active", True):
+            continue
+        last_seen = str(prev.get("last_seen_date") or "")[:10]
+        stale = False
+        if last_seen:
+            try:
+                stale = (td_obj - datetime.strptime(last_seen, "%Y-%m-%d").date()).days >= 7
+            except ValueError:
+                stale = True
+        if stale:
+            eff_ind = prev.get("industry") or prev.get("auto_industry") or "其他主题"
+            needed_industries.add(eff_ind)
+            etf_upsert_rows.append({
+                "code": code,
+                "name": prev.get("name") or code,
+                "exchange": prev.get("exchange") or S.exchange_prefix(code),
+                "auto_industry": prev.get("auto_industry") or eff_ind,
+                "industry_override": prev.get("industry_override"),
+                "industry": eff_ind,
+                "is_active": False,
+                "is_excluded": bool(prev.get("is_excluded", False)),
+                "last_seen_date": prev.get("last_seen_date"),
+                "sync_status": prev.get("sync_status") or "synced",
+            })
+
+    order_map = {name: idx for idx, name in enumerate(INDUSTRY_ORDER)}
+    ind_rows = []
+    for ind in sorted(needed_industries, key=lambda x: (order_map.get(x, 500), x)):
+        if ind not in existing_inds:
+            ind_rows.append({
+                "industry": ind,
+                "display_order": order_map.get(ind, 500),
+            })
+
+    if ind_rows and hasattr(store, "upsert_market_industries"):
+        store.upsert_market_industries(ind_rows)
+    if etf_upsert_rows and hasattr(store, "upsert_market_etfs"):
+        store.upsert_market_etfs(etf_upsert_rows)
     if daily_rows:
         store.upsert_daily_series(daily_rows)
-    store.call_rpc("recompute_watch_aggregates")
-    log.info("ETF 关注池同步完成：%d 只标的（写入 %d 行日频）", len(all_recs), len(daily_rows))
-    return len(all_recs)
+
+    store.call_rpc("recompute_market_aggregates")
+    if RUN is not None:
+        prefix = stats_prefix or ""
+        RUN["stats"][f"{prefix}etfs_synced"] = len(seen_codes)
+        RUN["stats"][f"{prefix}bond_money_filtered"] = filtered_bond_money
+        RUN["stats"][f"{prefix}daily_rows"] = len(daily_rows)
+    log.info(
+        "ETF 市场同步完成：%d 只活跃标的（剔除货基/债基 %d 只，写入 %d 行当日日频）",
+        len(seen_codes), filtered_bond_money, len(daily_rows),
+    )
+    return len(seen_codes)
 
 
 # ==================================================================
@@ -1222,36 +1363,12 @@ def execute_daily_sync(store, payload=None, task=None):
     _report_step(store, "trade_date", "确认交易日与上交所份额", "done", td_detail)
 
     if same_trade_date and not force_refresh and not sz_missing_before:
-        log.info("行情日 %s 已是最新、无新增 → 短路并检查关注池待回填", trade_date)
-        _report_step(store, "short_circuit", "数据已是最新", "done", "跳过重复写盘，检查关注池待回填", heartbeat=False)
+        log.info("行情日 %s 已是最新、无新增 → 短路并检查全市场待回填", trade_date)
+        _report_step(store, "short_circuit", "数据已是最新", "done", "跳过重复写盘，检查全市场待回填", heartbeat=False)
         if task_id is not None:
-            try:
-                pending_watch = [
-                    r for r in store.get_watch_etfs()
-                    if r.get("sync_status") == "pending_backfill"
-                ]
-                enqueued = []
-                for wr in pending_watch:
-                    code = wr.get("code")
-                    if not code:
-                        continue
-                    store.enqueue_task(
-                        "etf_sync",
-                        payload={"codes": [code], "start_date": wr.get("backfill_start_date")},
-                        trigger_source="auto_watch",
-                        priority=C.TASK_PRIORITIES["etf_sync"],
-                        dedupe_key=f"etf_sync:{code}",
-                    )
-                    enqueued.append(code)
-                if enqueued and RUN is not None:
-                    RUN["stats"]["enqueued_etf_sync"] = enqueued
-            except Exception as exc:  # noqa
-                log.warning("关注池待回填检查失败：%s", exc)
-        else:
-            try:
-                sync_watch_pool(store, trade_date, sse_map, only_pending=True, stats_prefix="watch_")
-            except Exception as exc:  # noqa
-                log.warning("关注池待回填检查失败：%s", exc)
+            enqueued = _enqueue_pending_market_backfill_batches(store, trade_date, max_batches=1, trigger_source="auto_market")
+            if enqueued and RUN is not None:
+                RUN["stats"]["enqueued_market_backfill"] = enqueued
         RUN["stats"]["no_new_trading_day"] = True
         RUN["stats"]["already_latest"] = True
         _record_run(
@@ -1370,15 +1487,17 @@ def execute_daily_sync(store, payload=None, task=None):
     store.sync_full_snapshot(meta_row, industry_rows, etf_rows)
     _report_step(store, "snapshot", "聚合信号并写入快照", "done", f"{len(industries)} 个行业已更新")
 
-    _report_step(store, "watch_pool", "同步关注池", "running")
+    _report_step(store, "etf_market", "同步全市场 ETF", "running")
     try:
-        watch_cnt = sync_watch_pool(store, trade_date, sse_map, only_pending=False, stats_prefix="watch_")
+        market_cnt = sync_market_etfs(store, trade_date, sse_map=sse_map, stats_prefix="market_")
         if RUN is not None:
-            RUN["stats"]["watch_etfs_synced"] = watch_cnt
-        _report_step(store, "watch_pool", "同步关注池", "done", f"已同步 {watch_cnt} 只关注标的", heartbeat=False)
+            RUN["stats"]["market_etfs_synced"] = market_cnt
+        if task_id is not None:
+            _enqueue_pending_market_backfill_batches(store, trade_date, max_batches=1, trigger_source="auto_market")
+        _report_step(store, "etf_market", "同步全市场 ETF", "done", f"已同步 {market_cnt} 只全市场 ETF", heartbeat=False)
     except Exception as exc:  # noqa
-        run_warn(f"ETF 关注池同步告警：{type(exc).__name__}: {exc}")
-        _report_step(store, "watch_pool", "同步关注池", "warning", f"{type(exc).__name__}: {exc}", heartbeat=False)
+        run_warn(f"ETF 市场同步告警：{type(exc).__name__}: {exc}")
+        _report_step(store, "etf_market", "同步全市场 ETF", "warning", f"{type(exc).__name__}: {exc}", heartbeat=False)
 
     _record_run(
         store, trade_date, num_nt_etfs=len(etfs),
@@ -1486,15 +1605,15 @@ def execute_etf_sync(store, payload=None, task=None):
     )
     _report_step(store, "trade_date", "确定交易日", "done", f"行情日 {trade_date} · 标的 {','.join(clean_codes[:3])}")
 
-    watch_start_map = {}
+    market_start_map = {}
     if not start_date:
         try:
-            for row in store.get_watch_etfs():
+            for row in store.get_market_etfs():
                 c = row.get("code")
                 if c:
-                    watch_start_map[c] = _clamp_start_date(row.get("backfill_start_date"))
+                    market_start_map[c] = _clamp_start_date(row.get("backfill_start_date"))
         except Exception as exc:  # noqa
-            log.warning("读取 watch_etfs 回填起始日失败，回退默认起始日：%s", exc)
+            log.warning("读取 market_etfs 回填起始日失败，回退默认起始日：%s", exc)
 
     recs = [
         {
@@ -1504,7 +1623,7 @@ def execute_etf_sync(store, payload=None, task=None):
             "backfill_start_date": (
                 _clamp_start_date(start_date)
                 if start_date
-                else watch_start_map.get(c, C.DEFAULT_START_DATE)
+                else market_start_map.get(c, _market_default_start_date(trade_date))
             ),
         }
         for c in clean_codes
@@ -1542,7 +1661,7 @@ def execute_etf_sync(store, payload=None, task=None):
     if daily_rows:
         store.upsert_daily_series(daily_rows)
 
-    store.call_rpc("recompute_watch_aggregates")
+    store.call_rpc("recompute_market_aggregates")
     _report_step(store, "upsert", "写入日频并重算汇总", "done", f"写入 {len(daily_rows)} 行日频", heartbeat=False)
 
     sse_err = S.get_last_sse_error()
@@ -1556,7 +1675,7 @@ def execute_etf_sync(store, payload=None, task=None):
             else:
                 run_warn(f"标的 {c} 未获取到有效行情或份额数据")
                 try:
-                    store.update_watch_etf_sync_error(c, "error", "未获取到有效行情或份额数据")
+                    store.update_market_etf_sync_error(c, "error", "未获取到有效行情或份额数据")
                 except Exception:  # noqa
                     pass
 
@@ -1574,26 +1693,18 @@ def execute_etf_sync(store, payload=None, task=None):
     return True
 
 
-def execute_watch_pool_sync(store, payload=None, task=None):
-    """任务 4：关注池独立同步任务（不涉及国家队全市场重扫）。"""
+def execute_market_daily_sync(store, payload=None, task=None):
+    """任务 4：ETF 市场全量自动发现与当日增量同步。"""
     t0 = time.time()
     payload = payload or {}
     task_id = (task or {}).get("id")
-    only_pending = bool(payload.get("only_pending", False))
-    run_start("watch_pool_sync", task_id=task_id)
+    run_start("market_daily_sync", task_id=task_id)
     S.reset_source_breakers()
 
     old_meta = store.get_meta()
-    watch_rows = store.get_watch_etfs()
-    if not watch_rows:
-        RUN["stats"]["watch_etfs_synced"] = 0
-        _record_run(store, old_meta.get("trade_date"), rescan=False, old_meta=old_meta)
-        return True
-
-    _report_step(store, "trade_date", "确定交易日", "running")
+    _report_step(store, "trade_date", "确定交易日与全市场清单", "running")
     include_today = _is_manual_trigger(task=task, payload=payload)
-    has_sh = any((r.get("exchange") or S.exchange_prefix(r["code"])) == "sh" for r in watch_rows)
-    sse_date, sse_map = _fetch_sse_shares_latest(include_today=include_today) if (has_sh or not only_pending) else (None, {})
+    sse_date, sse_map = _fetch_sse_shares_latest(include_today=include_today)
     sz_date = None if (sse_date or getattr(store, "dry_run", False)) else _fetch_latest_trade_date_fallback(include_today=include_today)
     trade_date = (
         sse_date
@@ -1601,19 +1712,122 @@ def execute_watch_pool_sync(store, payload=None, task=None):
         or (str(old_meta.get("trade_date"))[:10] if old_meta.get("trade_date") else None)
     )
     if not trade_date:
-        _report_step(store, "trade_date", "确定交易日", "error", "无法确定最新交易日", heartbeat=False)
-        run_warn("无法确定最新交易日，关注池同步需重试")
+        _report_step(store, "trade_date", "确定交易日与全市场清单", "error", "无法确定最新交易日", heartbeat=False)
+        run_warn("无法确定最新交易日，ETF 市场同步需重试")
         _record_run(store, None, old_meta=old_meta)
         return RETRY
-    _report_step(store, "trade_date", "确定交易日", "done", f"行情日 {trade_date}")
+    _report_step(store, "trade_date", "确定交易日与全市场清单", "done", f"行情日 {trade_date}")
 
-    _report_step(store, "watch_sync", "采集关注池价格与份额", "running", f"共 {len(watch_rows)} 只标的")
-    cnt = sync_watch_pool(store, trade_date, sse_map, only_pending=only_pending)
-    _report_step(store, "watch_sync", "采集关注池价格与份额", "done", f"已同步 {cnt} 只关注标的", heartbeat=False)
-    RUN["stats"]["watch_etfs_synced"] = cnt
+    _report_step(store, "market_sync", "同步全市场 ETF 份额与收盘价", "running")
+    cnt = sync_market_etfs(store, trade_date, sse_map=sse_map)
+    _report_step(store, "market_sync", "同步全市场 ETF 份额与收盘价", "done", f"已同步 {cnt} 只全市场 ETF", heartbeat=False)
+
+    if task_id is not None:
+        enqueued = _enqueue_pending_market_backfill_batches(store, trade_date, max_batches=2, trigger_source="auto_market")
+        if enqueued:
+            RUN["stats"]["enqueued_market_backfill"] = enqueued
+
+    RUN["stats"]["market_etfs_synced"] = cnt
     RUN["stats"]["trade_date"] = trade_date
     _record_run(store, trade_date, rescan=False, old_meta=old_meta)
-    log.info("===== 关注池同步完成（%d 只），用时 %.1fs =====", cnt, time.time() - t0)
+    log.info("===== ETF 市场每日同步完成（%d 只），用时 %.1fs =====", cnt, time.time() - t0)
+    return True
+
+
+def execute_market_backfill_sync(store, payload=None, task=None):
+    """任务 5：ETF 市场历史数据回补（支持单标的、单行业或默认 1 年分批初始化回补）。"""
+    t0 = time.time()
+    payload = payload or {}
+    task_id = (task or {}).get("id")
+    run_start("market_backfill_sync", task_id=task_id)
+    S.reset_source_breakers()
+
+    old_meta = store.get_meta()
+    include_today = _is_manual_trigger(task=task, payload=payload)
+
+    _report_step(store, "trade_date", "确定回补基准交易日", "running")
+    sse_date, sse_map = _fetch_sse_shares_latest(include_today=include_today)
+    sz_date = None if (sse_date or getattr(store, "dry_run", False)) else _fetch_latest_trade_date_fallback(include_today=include_today)
+    trade_date = (
+        sse_date
+        or sz_date
+        or (str(old_meta.get("trade_date"))[:10] if old_meta.get("trade_date") else None)
+        or (datetime.now(CN_TZ).date() - timedelta(days=0 if include_today else 1)).strftime("%Y-%m-%d")
+    )
+    _report_step(store, "trade_date", "确定回补基准交易日", "done", f"基准日 {trade_date}")
+
+    raw_codes = payload.get("codes") or []
+    if isinstance(raw_codes, str):
+        raw_codes = [c.strip() for c in raw_codes.split(",") if c.strip()]
+    clean_codes = list(dict.fromkeys([str(c).strip() for c in raw_codes if len(str(c).strip()) == 6 and str(c).strip().isdigit()]))
+
+    target_industry = str(payload.get("industry") or "").strip()
+    if not clean_codes:
+        market_rows = store.get_market_etfs()
+        if target_industry:
+            clean_codes = [
+                r["code"] for r in market_rows
+                if r.get("industry") == target_industry and r.get("is_active", True) and not r.get("is_excluded", False)
+            ]
+        else:
+            pending = [
+                r for r in market_rows
+                if r.get("is_active", True) and not r.get("is_excluded", False) and r.get("sync_status") == "pending_backfill"
+            ]
+            pending.sort(key=lambda r: float(r.get("market_value") or 0), reverse=True)
+            clean_codes = [r["code"] for r in pending[:C.MARKET_BACKFILL_BATCH_SIZE]]
+
+    if not clean_codes:
+        RUN["stats"]["backfill_codes_count"] = 0
+        _record_run(store, trade_date, rescan=False, old_meta=old_meta)
+        return True
+
+    start_date = _clamp_start_date(payload.get("start_date") or payload.get("start") or _market_default_start_date(trade_date))
+    recs = [{"code": c, "exchange": S.exchange_prefix(c), "nt_amount": 0.0} for c in clean_codes]
+
+    _report_step(store, "fetch_series", "回补历史收盘价与份额", "running", f"{len(clean_codes)} 只 · 起始 {start_date}")
+    old_prices, old_shares = store.get_series_for_codes(clean_codes, since_date=start_date)
+    existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
+
+    new_prices = collect_prices(recs, beg=start_date.replace("-", ""), cap_date=trade_date)
+    new_shares = backfill_share_history(recs, trade_date, start_date, existing_by_code=existing_by_code)
+
+    if sse_date and sse_map:
+        for c in clean_codes:
+            if c in sse_map and sse_map[c].get("share") is not None:
+                pts = new_shares.setdefault(c, [])
+                if not any(d == sse_date for d, _ in pts):
+                    pts.append([sse_date, sse_map[c]["share"]])
+
+    _report_step(store, "fetch_series", "回补历史收盘价与份额", "done")
+
+    _report_step(store, "upsert", "写入历史序列并重算市场聚合", "running")
+    price_series, share_hist = _merge_series_dicts(
+        recs, old_prices, old_shares, new_prices, new_shares, trade_date
+    )
+    daily_rows = _series_upsert_rows(
+        recs, new_prices, new_shares, trade_date,
+        merged_prices=price_series, merged_shares=share_hist,
+    )
+    if daily_rows:
+        store.upsert_daily_series(daily_rows)
+
+    store.call_rpc("recompute_market_aggregates")
+    _report_step(store, "upsert", "写入历史序列并重算市场聚合", "done", f"写入 {len(daily_rows)} 行日频", heartbeat=False)
+
+    for c in clean_codes:
+        if not (price_series.get(c) or share_hist.get(c)):
+            try:
+                store.update_market_etf_sync_error(c, "error", "历史回补未获取到有效数据")
+            except Exception:  # noqa
+                pass
+
+    RUN["stats"]["backfill_codes_count"] = len(clean_codes)
+    RUN["stats"]["backfill_start_date"] = start_date
+    RUN["stats"]["daily_rows"] = len(daily_rows)
+    RUN["stats"]["trade_date"] = trade_date
+    _record_run(store, trade_date, rescan=False, old_meta=old_meta)
+    log.info("===== ETF 市场历史回补完成（%d 只，起始 %s，写入 %d 行），用时 %.1fs =====", len(clean_codes), start_date, len(daily_rows), time.time() - t0)
     return True
 
 
@@ -1688,7 +1902,8 @@ TASK_EXECUTORS = {
     "daily_sync": execute_daily_sync,
     "holder_sync": execute_holder_sync,
     "etf_sync": execute_etf_sync,
-    "watch_pool_sync": execute_watch_pool_sync,
+    "market_daily_sync": execute_market_daily_sync,
+    "market_backfill_sync": execute_market_backfill_sync,
     "full_init": execute_full_init,
     "deep_history_sync": execute_deep_history_sync,
 }

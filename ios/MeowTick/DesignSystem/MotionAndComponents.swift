@@ -1093,3 +1093,41 @@ private struct ChartTouchCaptureView: UIViewRepresentable {
     }
 }
 #endif
+
+/// 详情页右上角「...」液态玻璃圆形触发器（iOS 26 原生 Liquid Glass，旧版降级为高光磨砂玻璃）
+public struct LiquidGlassMoreButtonLabel: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.radarThemeStyle) private var themeStyle
+
+    public init() {}
+
+    public var body: some View {
+        let icon = Image(systemName: "ellipsis")
+            .font(.system(size: 14.5, weight: .semibold))
+            .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
+            .frame(width: 32, height: 32)
+
+        if #available(iOS 26.0, *) {
+            icon
+                .glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            icon
+                .background(
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Circle()
+                                .stroke(
+                                    Color.white.opacity(scheme == .dark ? 0.18 : 0.65),
+                                    lineWidth: 0.75
+                                )
+                        )
+                        .shadow(
+                            color: Color.black.opacity(scheme == .dark ? 0.25 : 0.08),
+                            radius: 6,
+                            y: 2
+                        )
+                )
+        }
+    }
+}
