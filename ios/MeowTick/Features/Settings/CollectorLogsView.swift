@@ -701,10 +701,14 @@ struct CollectorLogsView: View {
                 expandedIds.insert(topId)
             }
         }
-        let batchText = (resp.batchCount ?? 1) > 1 ? "共 \(resp.batchCount ?? 1) 批" : "任务 #\(resp.taskId ?? 0)"
-        let countText = resp.targetCount.map { "\($0) 只待补" } ?? ""
+        let taskPart = resp.taskId.map { "任务 #\($0)" } ?? "回补任务"
+        let countText: String = {
+            let cnt = resp.targetCount.map { "\($0) 只待补" }
+            let batch = (resp.batchCount ?? 1) > 1 ? "分 \(resp.batchCount ?? 1) 批" : nil
+            return [cnt, batch].compactMap { $0 }.joined(separator: " · ")
+        }()
         let skippedText = (resp.skippedCount ?? 0) > 0 ? "，跳过 \(resp.skippedCount ?? 0) 只已覆盖" : ""
-        let detail = [batchText, countText].filter { !$0.isEmpty }.joined(separator: " · ") + skippedText
+        let detail = [taskPart, countText].filter { !$0.isEmpty }.joined(separator: " · ") + skippedText
         showToast(
             title: "历史数据回补已入队",
             subtitle: detail.isEmpty ? "已自动展开，每 6 秒静默刷新进度" : "\(detail)，每 6 秒静默刷新进度"

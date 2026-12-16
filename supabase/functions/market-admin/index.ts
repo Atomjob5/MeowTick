@@ -538,39 +538,34 @@ Deno.serve(async (req: Request) => {
 
           const batchSize = MARKET_BACKFILL_BATCH_SIZE;
           const totalBatches = Math.ceil(targetCodes.length / batchSize);
-          const taskIds: number[] = [];
-          let firstTask: EnqueuedTask | null = null;
           const nowIso = new Date().toISOString();
 
-          for (let i = 0; i < totalBatches; i++) {
-            const chunk = targetCodes.slice(i * batchSize, (i + 1) * batchSize);
-            const inList = chunk.join(",");
+          const patchBatchSize = 200;
+          for (let i = 0; i < targetCodes.length; i += patchBatchSize) {
+            const chunk = targetCodes.slice(i, i + patchBatchSize);
             await db.request(
               "PATCH",
-              `/market_etfs?code=in.(${inList})`,
+              `/market_etfs?code=in.(${chunk.join(",")})`,
               {
                 backfill_start_date: startDate,
                 updated_at: nowIso,
               },
             );
-            const task = await enqueueCollectorTask(db, {
-              taskType: "market_backfill_sync",
-              payload: {
-                scope: "all",
-                codes: chunk,
-                start_date: startDate,
-                batch_index: i + 1,
-                total_batches: totalBatches,
-              },
-              triggerSource: "edge_function",
-              priority: TASK_PRIORITIES.market_backfill_sync,
-              dedupeKey: `market_backfill:all:${startDate}:b${i + 1}`,
-            });
-            if (!firstTask) firstTask = task;
-            if (typeof task?.id === "number") {
-              taskIds.push(task.id);
-            }
           }
+
+          const task = await enqueueCollectorTask(db, {
+            taskType: "market_backfill_sync",
+            payload: {
+              scope: "all",
+              codes: targetCodes,
+              start_date: startDate,
+              batch_size: batchSize,
+              total_batches: totalBatches,
+            },
+            triggerSource: "edge_function",
+            priority: TASK_PRIORITIES.market_backfill_sync,
+            dedupeKey: `market_backfill:all:${startDate}`,
+          });
 
           const dispatch = await triggerGitHubWorkflow({
             mode: "run_pending",
@@ -581,9 +576,9 @@ Deno.serve(async (req: Request) => {
             return jsonResponse(
               {
                 error: dispatch.error ?? "任务已写入队列，但触发 GitHub Actions 失败",
-                task_id: firstTask?.id ?? null,
+                task_id: task?.id ?? null,
                 task_type: "market_backfill_sync",
-                task_status: firstTask?.status ?? "pending",
+                task_status: task?.status ?? "pending",
                 target_count: targetCodes.length,
                 skipped_count: skippedCount,
                 batch_count: totalBatches,
@@ -596,9 +591,9 @@ Deno.serve(async (req: Request) => {
           return jsonResponse({
             ok: true,
             backfill_triggered: true,
-            task_id: firstTask?.id ?? null,
+            task_id: task?.id ?? null,
             task_type: "market_backfill_sync",
-            task_status: firstTask?.status ?? "pending",
+            task_status: task?.status ?? "pending",
             target_count: targetCodes.length,
             skipped_count: skippedCount,
             batch_count: totalBatches,

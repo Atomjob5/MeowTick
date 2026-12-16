@@ -24,6 +24,7 @@ from supabase_sync import SupabaseStore
 CN_TZ = timezone(timedelta(hours=8))
 SKIP = "skip"
 RETRY = "retry"
+CONTINUE = "continue"
 
 log = logging.getLogger("collect")
 
@@ -1734,8 +1735,73 @@ def execute_market_daily_sync(store, payload=None, task=None):
     return True
 
 
+def _build_backfill_batch_steps(
+    trade_date: str,
+    total_codes: int,
+    batches: list[list[str]],
+    completed_batches: int,
+    batch_summaries: dict,
+    trade_date_at: str,
+    current_idx: int = None,
+    current_substeps: list[dict] = None,
+    final_agg_step: dict = None,
+) -> list[dict]:
+    """构造多批历史回补的步骤条：已完成/待执行批次各占 1 行，仅当前批次展开详细子步骤。"""
+    total_batches = len(batches)
+    steps = [{
+        "key": "trade_date",
+        "title": "确定回补基准交易日",
+        "status": "done",
+        "at": trade_date_at,
+        "detail": f"基准日 {trade_date} · 共 {total_codes} 只（分 {total_batches} 批）",
+    }]
+
+    for b_idx, chunk in enumerate(batches):
+        b_num = b_idx + 1
+        if b_idx < completed_batches:
+            info = batch_summaries.get(str(b_num)) or {}
+            cnt = int(info.get("count", len(chunk)))
+            rows_cnt = int(info.get("rows", 0))
+            detail = f"{cnt} 只 · 写入 {rows_cnt} 行" if rows_cnt > 0 else f"{cnt} 只 · 已是最新"
+            entry = {
+                "key": f"batch_{b_num}",
+                "title": f"第 {b_num} 批已完成",
+                "status": "done",
+                "detail": detail,
+            }
+            if info.get("at"):
+                entry["at"] = info["at"]
+            steps.append(entry)
+        elif current_idx is not None and b_idx == current_idx and current_substeps:
+            steps.extend(current_substeps)
+        else:
+            steps.append({
+                "key": f"batch_{b_num}",
+                "title": f"第 {b_num} 批待执行",
+                "status": "pending",
+                "detail": f"{len(chunk)} 只",
+            })
+
+    if final_agg_step:
+        steps.append(final_agg_step)
+    return steps
+
+
+def _push_backfill_steps(store, steps: list[dict], extra_stats: dict = None, heartbeat: bool = True):
+    if RUN is None:
+        return
+    RUN["stats"]["steps"] = steps
+    if extra_stats:
+        RUN["stats"].update(extra_stats)
+    if heartbeat and RUN_TASK_ID is not None and hasattr(store, "heartbeat_task"):
+        try:
+            store.heartbeat_task(RUN_TASK_ID, stats=RUN["stats"])
+        except Exception as exc:  # noqa
+            log.debug("heartbeat_task 上报失败（忽略）：%s", exc)
+
+
 def execute_market_backfill_sync(store, payload=None, task=None):
-    """任务 5：ETF 市场历史数据回补（支持单标的、单行业或默认 1 年分批初始化回补）。"""
+    """任务 5：ETF 市场历史数据回补（支持单标的、单行业、全市场多批断点接力回补）。"""
     t0 = time.time()
     payload = payload or {}
     task_id = (task or {}).get("id")
@@ -1754,6 +1820,7 @@ def execute_market_backfill_sync(store, payload=None, task=None):
         or (str(old_meta.get("trade_date"))[:10] if old_meta.get("trade_date") else None)
         or (datetime.now(CN_TZ).date() - timedelta(days=0 if include_today else 1)).strftime("%Y-%m-%d")
     )
+    trade_date_at = _now_time_cn()
     _report_step(store, "trade_date", "确定回补基准交易日", "done", f"基准日 {trade_date}")
 
     raw_codes = payload.get("codes") or []
@@ -1783,51 +1850,282 @@ def execute_market_backfill_sync(store, payload=None, task=None):
         return True
 
     start_date = _clamp_start_date(payload.get("start_date") or payload.get("start") or _market_default_start_date(trade_date))
-    recs = [{"code": c, "exchange": S.exchange_prefix(c), "nt_amount": 0.0} for c in clean_codes]
+    batch_size = max(1, int(payload.get("batch_size") or C.MARKET_BACKFILL_BATCH_SIZE))
 
-    _report_step(store, "fetch_series", "回补历史收盘价与份额", "running", f"{len(clean_codes)} 只 · 起始 {start_date}")
-    old_prices, old_shares = store.get_series_for_codes(clean_codes, since_date=start_date)
-    existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
+    # 单批次模式（单标的、小行业或单批 <= batch_size）：沿用简洁 3 步展示
+    if len(clean_codes) <= batch_size:
+        recs = [{"code": c, "exchange": S.exchange_prefix(c), "nt_amount": 0.0} for c in clean_codes]
 
-    new_prices = collect_prices(recs, beg=start_date.replace("-", ""), cap_date=trade_date)
-    new_shares = backfill_share_history(recs, trade_date, start_date, existing_by_code=existing_by_code)
+        _report_step(store, "fetch_series", "回补历史收盘价与份额", "running", f"{len(clean_codes)} 只 · 起始 {start_date}")
+        old_prices, old_shares = store.get_series_for_codes(clean_codes, since_date=start_date)
+        existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
 
-    if sse_date and sse_map:
+        new_prices = collect_prices(recs, beg=start_date.replace("-", ""), cap_date=trade_date)
+        new_shares = backfill_share_history(recs, trade_date, start_date, existing_by_code=existing_by_code)
+
+        if sse_date and sse_map:
+            for c in clean_codes:
+                if c in sse_map and sse_map[c].get("share") is not None:
+                    pts = new_shares.setdefault(c, [])
+                    if not any(d == sse_date for d, _ in pts):
+                        pts.append([sse_date, sse_map[c]["share"]])
+
+        _report_step(store, "fetch_series", "回补历史收盘价与份额", "done")
+
+        _report_step(store, "upsert", "写入历史序列并重算市场聚合", "running")
+        price_series, share_hist = _merge_series_dicts(
+            recs, old_prices, old_shares, new_prices, new_shares, trade_date
+        )
+        daily_rows = _series_upsert_rows(
+            recs, new_prices, new_shares, trade_date,
+            merged_prices=price_series, merged_shares=share_hist,
+        )
+        if daily_rows:
+            store.upsert_daily_series(daily_rows)
+
+        store.call_rpc("recompute_market_aggregates")
+        _report_step(store, "upsert", "写入历史序列并重算市场聚合", "done", f"写入 {len(daily_rows)} 行日频", heartbeat=False)
+
         for c in clean_codes:
-            if c in sse_map and sse_map[c].get("share") is not None:
-                pts = new_shares.setdefault(c, [])
-                if not any(d == sse_date for d, _ in pts):
-                    pts.append([sse_date, sse_map[c]["share"]])
+            if not (price_series.get(c) or share_hist.get(c)):
+                try:
+                    store.update_market_etf_sync_error(c, "error", "历史回补未获取到有效数据")
+                except Exception:  # noqa
+                    pass
 
-    _report_step(store, "fetch_series", "回补历史收盘价与份额", "done")
+        RUN["stats"]["backfill_codes_count"] = len(clean_codes)
+        RUN["stats"]["backfill_start_date"] = start_date
+        RUN["stats"]["daily_rows"] = len(daily_rows)
+        RUN["stats"]["trade_date"] = trade_date
+        _record_run(store, trade_date, rescan=False, old_meta=old_meta)
+        log.info("===== ETF 市场历史回补完成（%d 只，起始 %s，写入 %d 行），用时 %.1fs =====", len(clean_codes), start_date, len(daily_rows), time.time() - t0)
+        return True
 
-    _report_step(store, "upsert", "写入历史序列并重算市场聚合", "running")
-    price_series, share_hist = _merge_series_dicts(
-        recs, old_prices, old_shares, new_prices, new_shares, trade_date
+    # 多批次断点接力模式：单条任务内逐批推进，步骤条仅展开当前批次
+    batches = [clean_codes[i:i + batch_size] for i in range(0, len(clean_codes), batch_size)]
+    total_batches = len(batches)
+
+    prev_stats = (task or {}).get("stats_json") or {}
+    completed_batches = max(0, min(int(prev_stats.get("completed_batches") or 0), total_batches))
+    batch_summaries = dict(prev_stats.get("batch_summaries") or {})
+    total_daily_rows = int(prev_stats.get("daily_rows") or 0)
+    trade_date_at = str(prev_stats.get("trade_date_at") or trade_date_at)
+
+    # 单轮执行预算：达到 80% 预算且至少完成 1 批时优雅断点接力
+    round_budget_sec = max(60, int(C.RUN_BUDGET_SEC * 0.8))
+    ran_this_round = 0
+
+    for b_idx in range(completed_batches, total_batches):
+        if ran_this_round > 0 and (time.time() - t0) >= round_budget_sec:
+            log.info(
+                "多批历史回补达到本轮预算（%.0fs/%ds），已完成 %d/%d 批，先重算聚合后断点接力",
+                time.time() - t0, round_budget_sec, completed_batches, total_batches,
+            )
+            agg_running = {
+                "key": "checkpoint_agg",
+                "title": "阶段性重算市场聚合并准备接力",
+                "status": "running",
+                "at": _now_time_cn(),
+                "detail": f"已完成 {completed_batches}/{total_batches} 批，等待下一轮继续",
+            }
+            _push_backfill_steps(
+                store,
+                _build_backfill_batch_steps(
+                    trade_date, len(clean_codes), batches, completed_batches,
+                    batch_summaries, trade_date_at, final_agg_step=agg_running,
+                ),
+                extra_stats={
+                    "completed_batches": completed_batches,
+                    "total_batches": total_batches,
+                    "batch_summaries": batch_summaries,
+                    "backfill_codes_count": len(clean_codes),
+                    "backfill_start_date": start_date,
+                    "daily_rows": total_daily_rows,
+                    "trade_date": trade_date,
+                    "trade_date_at": trade_date_at,
+                },
+            )
+            store.call_rpc("recompute_market_aggregates")
+            final_steps = _build_backfill_batch_steps(
+                trade_date, len(clean_codes), batches, completed_batches,
+                batch_summaries, trade_date_at,
+            )
+            _push_backfill_steps(
+                store,
+                final_steps,
+                extra_stats={
+                    "completed_batches": completed_batches,
+                    "total_batches": total_batches,
+                    "batch_summaries": batch_summaries,
+                    "backfill_codes_count": len(clean_codes),
+                    "backfill_start_date": start_date,
+                    "daily_rows": total_daily_rows,
+                    "trade_date": trade_date,
+                    "trade_date_at": trade_date_at,
+                },
+                heartbeat=False,
+            )
+            _record_run(store, trade_date, rescan=False, old_meta=old_meta)
+            return CONTINUE
+
+        b_num = b_idx + 1
+        chunk = batches[b_idx]
+        recs = [{"code": c, "exchange": S.exchange_prefix(c), "nt_amount": 0.0} for c in chunk]
+
+        sub_fetch = {
+            "key": f"batch_{b_num}_fetch",
+            "title": f"第 {b_num}/{total_batches} 批 · 拉取历史收盘价与份额",
+            "status": "running",
+            "at": _now_time_cn(),
+            "detail": f"{len(chunk)} 只 · 起始 {start_date}",
+        }
+        _push_backfill_steps(
+            store,
+            _build_backfill_batch_steps(
+                trade_date, len(clean_codes), batches, completed_batches,
+                batch_summaries, trade_date_at, current_idx=b_idx, current_substeps=[sub_fetch],
+            ),
+            extra_stats={
+                "completed_batches": completed_batches,
+                "total_batches": total_batches,
+                "batch_summaries": batch_summaries,
+                "backfill_codes_count": len(clean_codes),
+                "backfill_start_date": start_date,
+                "daily_rows": total_daily_rows,
+                "trade_date": trade_date,
+                "trade_date_at": trade_date_at,
+            },
+        )
+
+        old_prices, old_shares = store.get_series_for_codes(chunk, since_date=start_date)
+        existing_by_code = {c: set(s.keys()) for c, s in old_shares.items()}
+
+        new_prices = collect_prices(recs, beg=start_date.replace("-", ""), cap_date=trade_date)
+        new_shares = backfill_share_history(recs, trade_date, start_date, existing_by_code=existing_by_code)
+
+        if sse_date and sse_map:
+            for c in chunk:
+                if c in sse_map and sse_map[c].get("share") is not None:
+                    pts = new_shares.setdefault(c, [])
+                    if not any(d == sse_date for d, _ in pts):
+                        pts.append([sse_date, sse_map[c]["share"]])
+
+        sub_fetch_done = {
+            "key": f"batch_{b_num}_fetch",
+            "title": f"第 {b_num}/{total_batches} 批 · 拉取历史收盘价与份额",
+            "status": "done",
+            "at": _now_time_cn(),
+            "detail": f"{len(chunk)} 只 · 起始 {start_date}",
+        }
+        sub_upsert = {
+            "key": f"batch_{b_num}_upsert",
+            "title": f"第 {b_num}/{total_batches} 批 · 写入历史序列",
+            "status": "running",
+            "at": _now_time_cn(),
+            "detail": f"{len(chunk)} 只",
+        }
+        _push_backfill_steps(
+            store,
+            _build_backfill_batch_steps(
+                trade_date, len(clean_codes), batches, completed_batches,
+                batch_summaries, trade_date_at, current_idx=b_idx, current_substeps=[sub_fetch_done, sub_upsert],
+            ),
+        )
+
+        price_series, share_hist = _merge_series_dicts(
+            recs, old_prices, old_shares, new_prices, new_shares, trade_date
+        )
+        daily_rows = _series_upsert_rows(
+            recs, new_prices, new_shares, trade_date,
+            merged_prices=price_series, merged_shares=share_hist,
+        )
+        if daily_rows:
+            store.upsert_daily_series(daily_rows)
+
+        for c in chunk:
+            if not (price_series.get(c) or share_hist.get(c)):
+                try:
+                    store.update_market_etf_sync_error(c, "error", "历史回补未获取到有效数据")
+                except Exception:  # noqa
+                    pass
+
+        total_daily_rows += len(daily_rows)
+        completed_batches = b_num
+        ran_this_round += 1
+        batch_summaries[str(b_num)] = {
+            "count": len(chunk),
+            "rows": len(daily_rows),
+            "at": _now_time_cn(),
+        }
+
+        _push_backfill_steps(
+            store,
+            _build_backfill_batch_steps(
+                trade_date, len(clean_codes), batches, completed_batches,
+                batch_summaries, trade_date_at,
+            ),
+            extra_stats={
+                "completed_batches": completed_batches,
+                "total_batches": total_batches,
+                "batch_summaries": batch_summaries,
+                "backfill_codes_count": len(clean_codes),
+                "backfill_start_date": start_date,
+                "daily_rows": total_daily_rows,
+                "trade_date": trade_date,
+                "trade_date_at": trade_date_at,
+            },
+        )
+        log.info(
+            "  第 %d/%d 批完成（%d 只，写入 %d 行，累计 %d 行）",
+            b_num, total_batches, len(chunk), len(daily_rows), total_daily_rows,
+        )
+
+    agg_running = {
+        "key": "recompute_agg",
+        "title": "重算全市场聚合",
+        "status": "running",
+        "at": _now_time_cn(),
+        "detail": f"汇总 {total_batches} 批数据",
+    }
+    _push_backfill_steps(
+        store,
+        _build_backfill_batch_steps(
+            trade_date, len(clean_codes), batches, completed_batches,
+            batch_summaries, trade_date_at, final_agg_step=agg_running,
+        ),
     )
-    daily_rows = _series_upsert_rows(
-        recs, new_prices, new_shares, trade_date,
-        merged_prices=price_series, merged_shares=share_hist,
-    )
-    if daily_rows:
-        store.upsert_daily_series(daily_rows)
-
     store.call_rpc("recompute_market_aggregates")
-    _report_step(store, "upsert", "写入历史序列并重算市场聚合", "done", f"写入 {len(daily_rows)} 行日频", heartbeat=False)
 
-    for c in clean_codes:
-        if not (price_series.get(c) or share_hist.get(c)):
-            try:
-                store.update_market_etf_sync_error(c, "error", "历史回补未获取到有效数据")
-            except Exception:  # noqa
-                pass
-
-    RUN["stats"]["backfill_codes_count"] = len(clean_codes)
-    RUN["stats"]["backfill_start_date"] = start_date
-    RUN["stats"]["daily_rows"] = len(daily_rows)
-    RUN["stats"]["trade_date"] = trade_date
+    agg_done = {
+        "key": "recompute_agg",
+        "title": "重算全市场聚合",
+        "status": "done",
+        "at": _now_time_cn(),
+        "detail": f"已完成 {total_batches} 批 · 共 {len(clean_codes)} 只 · 写入 {total_daily_rows} 行",
+    }
+    _push_backfill_steps(
+        store,
+        _build_backfill_batch_steps(
+            trade_date, len(clean_codes), batches, completed_batches,
+            batch_summaries, trade_date_at, final_agg_step=agg_done,
+        ),
+        extra_stats={
+            "completed_batches": completed_batches,
+            "total_batches": total_batches,
+            "batch_summaries": batch_summaries,
+            "backfill_codes_count": len(clean_codes),
+            "backfill_start_date": start_date,
+            "daily_rows": total_daily_rows,
+            "trade_date": trade_date,
+            "trade_date_at": trade_date_at,
+        },
+        heartbeat=False,
+    )
     _record_run(store, trade_date, rescan=False, old_meta=old_meta)
-    log.info("===== ETF 市场历史回补完成（%d 只，起始 %s，写入 %d 行），用时 %.1fs =====", len(clean_codes), start_date, len(daily_rows), time.time() - t0)
+    log.info(
+        "===== ETF 市场全量历史回补完成（%d 批 / %d 只，起始 %s，共写入 %d 行），本轮用时 %.1fs =====",
+        total_batches, len(clean_codes), start_date, total_daily_rows, time.time() - t0,
+    )
     return True
 
 

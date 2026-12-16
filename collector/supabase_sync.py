@@ -459,6 +459,7 @@ class SupabaseStore:
         errors=None,
         stats=None,
         retry_delay_sec=None,
+        is_checkpoint=False,
     ):
         if self.dry_run:
             log.info("[dry-run] complete_task id=%s status=%s", task_id, status)
@@ -476,6 +477,7 @@ class SupabaseStore:
             "p_errors": list(errors or []),
             "p_stats": dict(stats or {}),
             "p_retry_delay_sec": retry_delay_sec,
+            "p_is_checkpoint": bool(is_checkpoint),
         }
         res = self.call_rpc("complete_collector_task", rpc_payload)
         if isinstance(res, list):

@@ -927,7 +927,7 @@ struct MarketHistoryBackfillSheet: View {
                 } footer: {
                     Text(
                         scope == "all"
-                            ? "系统将自动跳过历史已覆盖该起始日的 ETF，按市值优先分批写入后台采集队列，并由 GitHub Actions 自动连续执行。"
+                            ? "系统将自动跳过历史已覆盖该起始日的 ETF，写入单条后台任务按市值优先分批执行，可在采集日志步骤条查看各批次进度。"
                             : "提交后将写入后台采集队列并自动触发 GitHub Actions 拉取历史份额与收盘价，完成后下拉刷新即可查看。"
                     )
                 }
@@ -1017,9 +1017,10 @@ struct MarketHistoryBackfillSheet: View {
                 let skippedPart = (res.skippedCount ?? 0) > 0 ? "（已跳过 \(res.skippedCount ?? 0) 只）" : ""
                 resultBanner = "所有活跃 ETF 的历史数据均已覆盖 \(startLabel)\(skippedPart)"
             } else if let batches = res.batchCount, batches > 1 {
-                let cntPart = res.targetCount.map { "共 \($0) 只待补" } ?? ""
+                let taskPart = res.taskId.map { "任务 #\($0)" } ?? "回补任务"
+                let cntPart = res.targetCount.map { "共 \($0) 只 · 分 \(batches) 批" } ?? "分 \(batches) 批"
                 let skippedPart = (res.skippedCount ?? 0) > 0 ? "，跳过 \(res.skippedCount ?? 0) 只已覆盖" : ""
-                resultBanner = "已拆分为 \(batches) 批任务入队（\(cntPart)\(skippedPart)），起始日 \(startLabel)"
+                resultBanner = "\(taskPart)已入队（\(cntPart)\(skippedPart)），起始日 \(startLabel)"
             } else {
                 let taskPart = res.taskId.map { "任务 #\($0)" } ?? "回补任务"
                 let cntPart = res.targetCount.map { "（共 \($0) 只标的）" } ?? ""

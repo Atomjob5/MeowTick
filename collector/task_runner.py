@@ -290,7 +290,30 @@ def run_pending_tasks(
             errors = list(meta.get("errors") or [])
             stats = dict(meta.get("stats") or {})
 
-            if res == collect.RETRY:
+            if res == collect.CONTINUE:
+                total_duration = round(float(task.get("duration_sec") or 0.0) + float(duration_sec or 0.0), 1)
+                store.complete_task(
+                    task_id,
+                    "pending",
+                    trade_date=meta.get("trade_date"),
+                    is_new_trading_day=meta.get("is_new_trading_day", False),
+                    num_nt_etfs=meta.get("num_nt_etfs"),
+                    num_industries=meta.get("num_industries"),
+                    report_rescan=meta.get("report_rescan", False),
+                    duration_sec=total_duration,
+                    warnings=merged_warnings,
+                    errors=errors,
+                    stats=stats,
+                    retry_delay_sec=0,
+                    is_checkpoint=True,
+                )
+                if log:
+                    log.info(
+                        "任务 #%s 已保存批次断点（已完成 %s/%s 批），置回 pending 等待下一轮无缝接力",
+                        task_id, stats.get("completed_batches"), stats.get("total_batches"),
+                    )
+                break
+            elif res == collect.RETRY:
                 if attempt < max_attempts:
                     retry_msg = f"第 {attempt}/{max_attempts} 次遇到外部数据源不可达，已退避重新入队"
                     if retry_msg not in merged_warnings:
@@ -342,6 +365,7 @@ def run_pending_tasks(
                 final_status = meta.get("status")
                 if final_status not in ("ok", "warning", "error"):
                     final_status = "error" if errors else ("warning" if merged_warnings else "ok")
+                total_duration = round(float(task.get("duration_sec") or 0.0) + float(duration_sec or 0.0), 1)
                 store.complete_task(
                     task_id,
                     final_status,
@@ -350,7 +374,7 @@ def run_pending_tasks(
                     num_nt_etfs=meta.get("num_nt_etfs"),
                     num_industries=meta.get("num_industries"),
                     report_rescan=meta.get("report_rescan", False),
-                    duration_sec=duration_sec,
+                    duration_sec=total_duration,
                     warnings=merged_warnings,
                     errors=errors,
                     stats=stats,
