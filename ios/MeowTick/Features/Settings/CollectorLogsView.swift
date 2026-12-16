@@ -20,7 +20,12 @@ struct CollectorLogsView: View {
 
     @State private var isSyncingAction = false
     @State private var showTokenSheet = false
+    @State private var showFullBackfillSheet = false
     @State private var syncErrorMessage: String?
+
+    private var activeMarketETFCount: Int {
+        marketStore.snapshot.etfs.filter { $0.isActive && !$0.isExcluded }.count
+    }
 
     @State private var toastTitle: String?
     @State private var toastSubtitle: String?
@@ -113,14 +118,20 @@ struct CollectorLogsView: View {
                         Label("每日增量同步", systemImage: "arrow.clockwise")
                     }
                     Button {
+                        handleSyncTap(mode: "market_daily_sync", label: "全市场 ETF 同步")
+                    } label: {
+                        Label("全市场 ETF 同步", systemImage: "scope")
+                    }
+                    Button {
                         handleSyncTap(mode: "holder_sync", label: "股东信息")
                     } label: {
                         Label("股东信息同步", systemImage: "person.3.sequence")
                     }
+                    Divider()
                     Button {
-                        handleSyncTap(mode: "market_daily_sync", label: "全市场 ETF 同步")
+                        showFullBackfillSheet = true
                     } label: {
-                        Label("关注池同步", systemImage: "scope")
+                        Label("历史数据回补", systemImage: "clock.arrow.circlepath")
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -162,6 +173,19 @@ struct CollectorLogsView: View {
         }
         .sheet(isPresented: $showTokenSheet) {
             AdminTokenSheet()
+        }
+        .sheet(isPresented: $showFullBackfillSheet) {
+            MarketHistoryBackfillSheet(
+                scope: "all",
+                code: nil,
+                industry: nil,
+                displayTitle: activeMarketETFCount > 0 ? "全市场活跃 ETF（共 \(activeMarketETFCount) 只）" : "全市场活跃 ETF",
+                earliestDate: "自动跳过已覆盖标的"
+            ) { res in
+                guard res.backfillTriggered == true else { return }
+                showFullBackfillSheet = false
+                Task { await handleBackfillSubmitted(res) }
+            }
         }
         .alert(
             "触发同步失败",
@@ -664,6 +688,30 @@ struct CollectorLogsView: View {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             #endif
         }
+    }
+
+    private func handleBackfillSubmitted(_ resp: MarketMutationResponse) async {
+        await pollLatestPageInPlace()
+        if let taskId = resp.taskId {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .timingCurve(0.23, 1, 0.32, 1, duration: 0.22)) {
+                expandedIds.insert(taskId)
+            }
+        } else if let topId = runs.first?.id {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .timingCurve(0.23, 1, 0.32, 1, duration: 0.22)) {
+                expandedIds.insert(topId)
+            }
+        }
+        let batchText = (resp.batchCount ?? 1) > 1 ? "共 \(resp.batchCount ?? 1) 批" : "任务 #\(resp.taskId ?? 0)"
+        let countText = resp.targetCount.map { "\($0) 只待补" } ?? ""
+        let skippedText = (resp.skippedCount ?? 0) > 0 ? "，跳过 \(resp.skippedCount ?? 0) 只已覆盖" : ""
+        let detail = [batchText, countText].filter { !$0.isEmpty }.joined(separator: " · ") + skippedText
+        showToast(
+            title: "历史数据回补已入队",
+            subtitle: detail.isEmpty ? "已自动展开，每 6 秒静默刷新进度" : "\(detail)，每 6 秒静默刷新进度"
+        )
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #endif
     }
 
     private func showToast(title: String, subtitle: String?) {

@@ -548,6 +548,10 @@ public struct CollectorRun: Codable, Sendable, Equatable, Identifiable {
             return "股东信息"
         case "etf_sync", "backfill_codes":
             return "单标的同步"
+        case "market_daily_sync", "market":
+            return "全市场 ETF"
+        case "market_backfill_sync", "market_backfill":
+            return "历史数据回补"
         case "watch_pool_sync":
             return "关注池同步"
         case "full_init", "init":
@@ -907,6 +911,8 @@ public struct MarketMutationResponse: Codable, Sendable, Equatable {
     public let syncStatus: String?
     public let backfillTriggered: Bool?
     public let targetCount: Int?
+    public let skippedCount: Int?
+    public let batchCount: Int?
     public let startDate: String?
     public let taskId: Int?
     public let taskType: String?
@@ -919,6 +925,8 @@ public struct MarketMutationResponse: Codable, Sendable, Equatable {
         case syncStatus = "sync_status"
         case backfillTriggered = "backfill_triggered"
         case targetCount = "target_count"
+        case skippedCount = "skipped_count"
+        case batchCount = "batch_count"
         case startDate = "start_date"
         case taskId = "task_id"
         case taskType = "task_type"

@@ -190,10 +190,17 @@ def enqueue_explicit_task(
     return task
 
 
-def list_pending_and_report(store: SupabaseStore, task_types=None, limit=20, log=None) -> list[dict]:
-    rows = store.list_pending_tasks(task_types=task_types, limit=limit, include_delayed=True)
+def list_pending_and_report(
+    store: SupabaseStore,
+    task_types=None,
+    limit=20,
+    include_delayed: bool = True,
+    log=None,
+) -> list[dict]:
+    rows = store.list_pending_tasks(task_types=task_types, limit=limit, include_delayed=include_delayed)
     if log:
-        log.info("collector_runs 当前待开始任务共 %d 条", len(rows))
+        label = "待开始任务" if include_delayed else "立即可执行的待开始任务"
+        log.info("collector_runs 当前%s共 %d 条", label, len(rows))
         for r in rows:
             log.info(
                 "  - task#%s [%s] priority=%s attempt=%s/%s source=%s scheduled=%s payload=%s",
@@ -220,6 +227,7 @@ def run_pending_tasks(
     max_tasks: int = 10,
     strict_source: bool = False,
     retry_delay_sec: int = None,
+    max_wall_sec: int = None,
     log=None,
 ) -> tuple[int, bool]:
     """领取并执行待开始任务队列，返回 (executed_count, should_fail_exit)。"""
@@ -227,8 +235,19 @@ def run_pending_tasks(
     should_fail = False
     eff_retry_delay = C.RETRY_DELAY_SEC if retry_delay_sec is None else retry_delay_sec
     today_cn = datetime.now(CN_TZ).strftime("%Y-%m-%d")
+    wall_t0 = time.time()
 
     while executed < max_tasks:
+        if executed > 0 and max_wall_sec and max_wall_sec > 0:
+            elapsed = time.time() - wall_t0
+            if elapsed >= max_wall_sec:
+                if log:
+                    log.info(
+                        "本轮已连续运行 %.0fs（达到上限 %ds），停止领取新任务，交由后续续跑继续消费",
+                        elapsed, max_wall_sec,
+                    )
+                break
+
         task = store.claim_next_task(worker_id, task_types=task_types, stale_minutes=C.STALE_TASK_MINUTES)
         if not task:
             if executed == 0 and log:
@@ -414,12 +433,14 @@ def main():
     p_list = sub.add_parser("list-pending", help="获取并打印当前待开始的任务信息")
     p_list.add_argument("--task-types", default="", help="过滤任务类型（逗号分隔，可选）")
     p_list.add_argument("--limit", type=int, default=20, help="最多显示条数")
+    p_list.add_argument("--ready-only", action="store_true", help="仅列出已到达 scheduled_for、可立即执行的任务")
     p_list.add_argument("--dry-run", action="store_true", help="演练模式")
 
     p_run = sub.add_parser("run", help="领取并执行 collector_runs 中的待开始任务")
     p_run.add_argument("--worker-id", default="", help="执行器标识")
     p_run.add_argument("--task-types", default="", help="仅执行指定类型（逗号分隔，可选）")
     p_run.add_argument("--max-tasks", type=int, default=10, help="单次最多连续领取执行的任务数")
+    p_run.add_argument("--max-wall-sec", type=int, default=0, help="单轮最大运行时长（秒），超时后优雅停止领取新任务")
     p_run.add_argument("--strict-source", action="store_true", help="外部数据源不可达且当日尚无成功记录时返回非零退出码")
     p_run.add_argument("--retry-delay-sec", type=int, default=None, help="失败退避重试延迟秒数")
     p_run.add_argument("--dry-run", action="store_true", help="演练模式")
@@ -449,7 +470,13 @@ def main():
 
     if args.command == "list-pending":
         t_filter = [normalize_task_type(t) for t in args.task_types.split(",") if t.strip()] or None
-        list_pending_and_report(store, task_types=t_filter, limit=args.limit, log=log)
+        list_pending_and_report(
+            store,
+            task_types=t_filter,
+            limit=args.limit,
+            include_delayed=not args.ready_only,
+            log=log,
+        )
         sys.exit(0)
 
     if args.command == "run":
@@ -462,6 +489,7 @@ def main():
             max_tasks=args.max_tasks,
             strict_source=args.strict_source,
             retry_delay_sec=args.retry_delay_sec,
+            max_wall_sec=args.max_wall_sec or None,
             log=log,
         )
         sys.exit(1 if should_fail else 0)

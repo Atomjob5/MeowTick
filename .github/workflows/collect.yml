@@ -36,6 +36,15 @@ on:
         type: boolean
         required: false
         default: false
+      chain_depth:
+        description: "自动续跑链深度（内部计数，默认 0，最多连续自动续跑 5 轮）"
+        type: string
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+  actions: write
 
 concurrency:
   group: meowtick-collect
@@ -93,4 +102,38 @@ jobs:
           python collector/task_runner.py run \
             --worker-id "gha-${{ github.run_id }}-${{ github.run_attempt }}" \
             --max-tasks 10 \
+            --max-wall-sec 1080 \
             $STRICT
+
+      - name: 4. 检查剩余就绪任务
+        id: check_remaining
+        if: always()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python collector/task_runner.py list-pending --ready-only
+
+      - name: 5. 自动续跑剩余待开始任务
+        if: always() && steps.check_remaining.outputs.pending_count != '' && steps.check_remaining.outputs.pending_count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHAIN_DEPTH: ${{ github.event.inputs.chain_depth || '0' }}
+          MAX_CHAIN_DEPTH: "5"
+          PENDING_COUNT: ${{ steps.check_remaining.outputs.pending_count }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          depth=$(printf '%s' "$CHAIN_DEPTH" | tr -cd '0-9')
+          depth=${depth:-0}
+          if [ "$depth" -ge "$MAX_CHAIN_DEPTH" ]; then
+            echo "仍有 ${PENDING_COUNT} 条就绪任务，但已达最大自动续跑轮次（${MAX_CHAIN_DEPTH}），交由后续定时槽位继续消费"
+            exit 0
+          fi
+          next_depth=$((depth + 1))
+          echo "检测到剩余 ${PENDING_COUNT} 条就绪任务，触发第 ${next_depth}/${MAX_CHAIN_DEPTH} 轮自动续跑..."
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/${REPO}/actions/workflows/collect.yml/dispatches" \
+            -d "{\"ref\":\"${REF_NAME}\",\"inputs\":{\"mode\":\"run_pending\",\"chain_depth\":\"${next_depth}\"}}"

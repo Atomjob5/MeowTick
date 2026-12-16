@@ -831,11 +831,12 @@ struct MarketHistoryBackfillSheet: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.radarThemeStyle) private var themeStyle
 
-    let scope: String // "etf" | "industry"
+    let scope: String // "etf" | "industry" | "all"
     let code: String?
     let industry: String?
     let displayTitle: String
     let earliestDate: String?
+    var onSubmitted: ((MarketMutationResponse) -> Void)? = nil
 
     @State private var selectedRange: MarketBackfillRange = .threeYears
     @State private var customDate: Date = MarketBackfillRange.threeYears.defaultDate()
@@ -861,12 +862,17 @@ struct MarketHistoryBackfillSheet: View {
                             .foregroundStyle(MeowTheme.ink1(scheme, style: themeStyle))
                     }
                     HStack {
-                        Text("当前最早数据")
+                        Text(scope == "all" ? "回补策略" : "当前最早数据")
                             .foregroundStyle(MeowTheme.ink2(scheme, style: themeStyle))
                         Spacer()
-                        Text(earliestDate.map { String($0.prefix(10)) } ?? "待回补")
-                            .meowNumeric(13.5, weight: .semibold)
-                            .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
+                        Text(
+                            scope == "all"
+                                ? (earliestDate ?? "自动跳过已覆盖标的")
+                                : (earliestDate.map { String($0.prefix(10)) } ?? "待回补")
+                        )
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(MeowTheme.accent(scheme, style: themeStyle))
                     }
                 } header: {
                     Text("回补对象")
@@ -919,7 +925,11 @@ struct MarketHistoryBackfillSheet: View {
                 } header: {
                     Text("选择历史区间")
                 } footer: {
-                    Text("提交后将写入后台采集队列并自动触发 GitHub Actions 拉取历史份额与收盘价，完成后下拉刷新即可查看。")
+                    Text(
+                        scope == "all"
+                            ? "系统将自动跳过历史已覆盖该起始日的 ETF，按市值优先分批写入后台采集队列，并由 GitHub Actions 自动连续执行。"
+                            : "提交后将写入后台采集队列并自动触发 GitHub Actions 拉取历史份额与收盘价，完成后下拉刷新即可查看。"
+                    )
                 }
 
                 if !marketStore.hasAdminToken {
@@ -977,7 +987,7 @@ struct MarketHistoryBackfillSheet: View {
                     .foregroundStyle(marketStore.hasAdminToken ? MeowTheme.accent(scheme, style: themeStyle) : MeowTheme.ink3(scheme))
                 }
             }
-            .navigationTitle("获取更多历史数据")
+            .navigationTitle(scope == "all" ? "历史数据回补" : "获取更多历史数据")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1002,9 +1012,20 @@ struct MarketHistoryBackfillSheet: View {
                 industry: industry,
                 startDate: computedStartDate
             )
-            let taskPart = res.taskId.map { "任务 #\($0)" } ?? "回补任务"
-            let cntPart = res.targetCount.map { "（共 \($0) 只标的）" } ?? ""
-            resultBanner = "\(taskPart)已入队\(cntPart)，起始日 \(res.startDate ?? computedStartDate)"
+            let startLabel = res.startDate ?? computedStartDate
+            if scope == "all", (res.targetCount ?? 0) == 0 {
+                let skippedPart = (res.skippedCount ?? 0) > 0 ? "（已跳过 \(res.skippedCount ?? 0) 只）" : ""
+                resultBanner = "所有活跃 ETF 的历史数据均已覆盖 \(startLabel)\(skippedPart)"
+            } else if let batches = res.batchCount, batches > 1 {
+                let cntPart = res.targetCount.map { "共 \($0) 只待补" } ?? ""
+                let skippedPart = (res.skippedCount ?? 0) > 0 ? "，跳过 \(res.skippedCount ?? 0) 只已覆盖" : ""
+                resultBanner = "已拆分为 \(batches) 批任务入队（\(cntPart)\(skippedPart)），起始日 \(startLabel)"
+            } else {
+                let taskPart = res.taskId.map { "任务 #\($0)" } ?? "回补任务"
+                let cntPart = res.targetCount.map { "（共 \($0) 只标的）" } ?? ""
+                resultBanner = "\(taskPart)已入队\(cntPart)，起始日 \(startLabel)"
+            }
+            onSubmitted?(res)
         } catch {
             errorText = error.localizedDescription
         }

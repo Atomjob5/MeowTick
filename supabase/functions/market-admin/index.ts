@@ -85,6 +85,10 @@ class AdminRestClient {
 }
 
 const MIN_HISTORY_START_DATE = "2010-01-01";
+const MARKET_BACKFILL_BATCH_SIZE = Math.max(
+  1,
+  Number.parseInt((Deno.env.get("MARKET_BACKFILL_BATCH_SIZE") ?? "80").trim(), 10) || 80,
+);
 
 function validateCode(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
@@ -188,6 +192,7 @@ async function triggerGitHubWorkflow(params: {
   mode: CollectorTaskType | "run_pending" | "daily" | "backfill_codes";
   codes?: string;
   start?: string | null;
+  chainDepth?: number;
 }): Promise<{ ok: boolean; status?: number; error?: string }> {
   const pat = (Deno.env.get("GITHUB_PAT") ?? "").trim();
   const repo = (Deno.env.get("GITHUB_REPO") ?? "").trim();
@@ -203,6 +208,9 @@ async function triggerGitHubWorkflow(params: {
   }
   if (params.start) {
     inputs.start = params.start;
+  }
+  if (typeof params.chainDepth === "number" && params.chainDepth >= 0) {
+    inputs.chain_depth = String(params.chainDepth);
   }
   try {
     const resp = await fetch(
@@ -482,6 +490,122 @@ Deno.serve(async (req: Request) => {
           return jsonResponse({ error: "请提供有效的起始日期 (YYYY-MM-DD)" }, 400);
         }
 
+        if (scope === "all") {
+          const allActive: Array<{
+            code: string;
+            earliest_trade_date: string | null;
+            backfill_start_date: string | null;
+          }> = [];
+          const pageSize = 1000;
+          for (let offset = 0; offset < 10000; offset += pageSize) {
+            const page = await db.request<Array<{
+              code: string;
+              earliest_trade_date: string | null;
+              backfill_start_date: string | null;
+            }>>(
+              "GET",
+              `/market_etfs?select=code,earliest_trade_date,backfill_start_date&is_active=eq.true&is_excluded=eq.false&order=market_value.desc,code.asc&limit=${pageSize}&offset=${offset}`,
+            );
+            if (!page || page.length === 0) break;
+            allActive.push(...page);
+            if (page.length < pageSize) break;
+          }
+
+          if (allActive.length === 0) {
+            return jsonResponse({ error: "当前暂无活跃 ETF 可供回补" }, 404);
+          }
+
+          const needBackfill = allActive.filter((row) => {
+            const earliest = row.earliest_trade_date ? String(row.earliest_trade_date).slice(0, 10) : null;
+            return !earliest || earliest > startDate;
+          });
+          const skippedCount = allActive.length - needBackfill.length;
+          const targetCodes = needBackfill.map((row) => row.code);
+
+          if (targetCodes.length === 0) {
+            return jsonResponse({
+              ok: true,
+              backfill_triggered: false,
+              task_id: null,
+              task_type: "market_backfill_sync",
+              task_status: null,
+              target_count: 0,
+              skipped_count: skippedCount,
+              batch_count: 0,
+              start_date: startDate,
+            });
+          }
+
+          const batchSize = MARKET_BACKFILL_BATCH_SIZE;
+          const totalBatches = Math.ceil(targetCodes.length / batchSize);
+          const taskIds: number[] = [];
+          let firstTask: EnqueuedTask | null = null;
+          const nowIso = new Date().toISOString();
+
+          for (let i = 0; i < totalBatches; i++) {
+            const chunk = targetCodes.slice(i * batchSize, (i + 1) * batchSize);
+            const inList = chunk.join(",");
+            await db.request(
+              "PATCH",
+              `/market_etfs?code=in.(${inList})`,
+              {
+                backfill_start_date: startDate,
+                updated_at: nowIso,
+              },
+            );
+            const task = await enqueueCollectorTask(db, {
+              taskType: "market_backfill_sync",
+              payload: {
+                scope: "all",
+                codes: chunk,
+                start_date: startDate,
+                batch_index: i + 1,
+                total_batches: totalBatches,
+              },
+              triggerSource: "edge_function",
+              priority: TASK_PRIORITIES.market_backfill_sync,
+              dedupeKey: `market_backfill:all:${startDate}:b${i + 1}`,
+            });
+            if (!firstTask) firstTask = task;
+            if (typeof task?.id === "number") {
+              taskIds.push(task.id);
+            }
+          }
+
+          const dispatch = await triggerGitHubWorkflow({
+            mode: "run_pending",
+            chainDepth: 0,
+          });
+
+          if (!dispatch.ok) {
+            return jsonResponse(
+              {
+                error: dispatch.error ?? "任务已写入队列，但触发 GitHub Actions 失败",
+                task_id: firstTask?.id ?? null,
+                task_type: "market_backfill_sync",
+                task_status: firstTask?.status ?? "pending",
+                target_count: targetCodes.length,
+                skipped_count: skippedCount,
+                batch_count: totalBatches,
+                start_date: startDate,
+              },
+              502,
+            );
+          }
+
+          return jsonResponse({
+            ok: true,
+            backfill_triggered: true,
+            task_id: firstTask?.id ?? null,
+            task_type: "market_backfill_sync",
+            task_status: firstTask?.status ?? "pending",
+            target_count: targetCodes.length,
+            skipped_count: skippedCount,
+            batch_count: totalBatches,
+            start_date: startDate,
+          });
+        }
+
         let taskPayload: Record<string, unknown>;
         let dedupeKey: string;
         let targetCodes: string[] = [];
@@ -536,7 +660,7 @@ Deno.serve(async (req: Request) => {
             },
           );
         } else {
-          return jsonResponse({ error: "scope 仅支持 etf 或 industry" }, 400);
+          return jsonResponse({ error: "scope 仅支持 etf、industry 或 all" }, 400);
         }
 
         const task = await enqueueCollectorTask(db, {
@@ -549,6 +673,7 @@ Deno.serve(async (req: Request) => {
 
         const dispatch = await triggerGitHubWorkflow({
           mode: "run_pending",
+          chainDepth: 0,
         });
 
         if (!dispatch.ok) {
